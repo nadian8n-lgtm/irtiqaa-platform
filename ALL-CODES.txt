@@ -1,0 +1,3595 @@
+# Irtiqaa Platform - All Codes
+
+> Copy each file into the same path inside your project.
+> Note: content/articles/... contains 66 JSON article files (already in your project/ZIP). package-lock.json is generated with 
+pm install.
+
+---
+
+## FILE: .github/workflows/deploy-pages.yml
+
+```yaml
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build static site
+        env:
+          GITHUB_PAGES: "true"
+          NEXT_PUBLIC_SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
+        run: npm run build
+
+      - name: Add .nojekyll
+        run: touch out/.nojekyll
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./out
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+```
+
+---
+
+## FILE: .github/workflows/auto-publish.yml
+
+```yaml
+name: Auto Publish Articles
+
+on:
+  schedule:
+    # Runs daily at 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      articles_per_run:
+        description: "Number of new topics to generate this run"
+        required: false
+        default: "1"
+      target_total:
+        description: "Target total articles per language"
+        required: false
+        default: "22"
+      skip_ai:
+        description: "Use the reliable local generator (recommended)"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: auto-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  generate-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Generate articles
+        env:
+          ARTICLES_PER_RUN: ${{ github.event.inputs.articles_per_run || '1' }}
+          TARGET_TOTAL: ${{ github.event.inputs.target_total || '22' }}
+          SKIP_AI: ${{ github.event.inputs.skip_ai == 'false' && '0' || '1' }}
+        run: node scripts/generate-articles.js
+
+      - name: Commit and push new articles
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config pull.rebase true
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME" || true
+          git add content/articles
+          if git diff --staged --quiet; then
+            echo "No new articles to publish."
+          else
+            git commit -m "chore(content): auto-publish new articles"
+            git push origin HEAD:"$GITHUB_REF_NAME"
+          fi
+```
+
+---
+
+## FILE: next.config.mjs
+
+```js
+const isProd = process.env.NODE_ENV === "production";
+const isGitHubPages = process.env.GITHUB_PAGES === "true";
+// GitHub project pages are served from /<repo-name>
+const repoBasePath = process.env.NEXT_PUBLIC_BASE_PATH || "/irtiqaa-platform";
+
+// Strict baseline. Inline styles/scripts are allowed because Next.js App Router
+// uses them for hydration and CSS-in-JS; everything else is locked down.
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'self'",
+  "form-action 'self'",
+  "upgrade-insecure-requests",
+  `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"} https://pagead2.googlesyndication.com https://securepubads.g.doubleclick.net https://www.googletagservices.com https://www.google.com https://www.gstatic.com`,
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https://images.unsplash.com https://picsum.photos https://googleads.g.doubleclick.net https://securepubads.g.doubleclick.net https://pagead2.googlesyndication.com",
+  "connect-src 'self' https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://securepubads.g.doubleclick.net https://fonts.googleapis.com",
+  "frame-src 'self' https://googleads.g.doubleclick.net https://www.google.com",
+  "media-src 'self' blob: data:",
+].join("; ");
+
+const securityHeaders = [
+  { key: "X-DNS-Prefetch-Control", value: "on" },
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), geolocation=(), payment=(), interest-cohort=()",
+  },
+  {
+    key: "Strict-Transport-Security",
+    value: "max-age=63072000; includeSubDomains; preload",
+  },
+  { key: "Content-Security-Policy", value: contentSecurityPolicy },
+];
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+  poweredByHeader: false,
+  compress: true,
+  // Static export is required for GitHub Pages. Vercel keeps the full Next.js server features.
+  ...(isGitHubPages
+    ? {
+        output: "export",
+        trailingSlash: true,
+        basePath: repoBasePath,
+        assetPrefix: repoBasePath,
+      }
+    : {}),
+  images: {
+    // next/image optimization requires a server; disable it only for static export (GitHub Pages).
+    unoptimized: isGitHubPages,
+    formats: ["image/avif", "image/webp"],
+    minimumCacheTTL: 60 * 60 * 24 * 30,
+    remotePatterns: [
+      { protocol: "https", hostname: "images.unsplash.com" },
+      { protocol: "https", hostname: "picsum.photos" },
+    ],
+  },
+  // Custom headers are not supported by `next export` / GitHub Pages.
+  ...(isGitHubPages
+    ? {}
+    : {
+        async headers() {
+          return [{ source: "/:path*", headers: securityHeaders }];
+        },
+      }),
+};
+
+export default nextConfig;
+```
+
+---
+
+## FILE: package.json
+
+```json
+{
+  "name": "irtiqaa-platform",
+  "version": "1.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "generate:articles": "node scripts/generate-articles.js"
+  },
+  "dependencies": {
+    "marked": "^12.0.2",
+    "next": "14.2.5",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "sanitize-html": "2.15.0",
+    "sharp": "0.33.5"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@types/sanitize-html": "2.15.0",
+    "autoprefixer": "^10.4.19",
+    "eslint": "^8.57.0",
+    "eslint-config-next": "14.2.5",
+    "postcss": "^8.4.39",
+    "tailwindcss": "^3.4.6",
+    "typescript": "^5.5.3"
+  }
+}
+```
+
+---
+
+## FILE: tsconfig.json
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+```
+
+---
+
+## FILE: tailwind.config.ts
+
+```ts
+import type { Config } from "tailwindcss";
+
+const config: Config = {
+  content: [
+    "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
+    "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
+  ],
+  theme: {
+    extend: {
+      colors: {
+        brand: {
+          50: "#f3f8f6",
+          100: "#dcefe8",
+          200: "#b9dfd1",
+          300: "#8ac7b3",
+          400: "#5aa892",
+          500: "#3f8d79",
+          600: "#307161",
+          700: "#295b50",
+          800: "#244a42",
+          900: "#213e38",
+          950: "#0f2421"
+        },
+        sand: "#faf8f5"
+      },
+      fontFamily: {
+        display: ["var(--font-display)", "serif"],
+        body: ["var(--font-body)", "sans-serif"]
+      },
+      boxShadow: {
+        soft: "0 8px 30px rgba(33, 62, 56, 0.08)"
+      }
+    },
+  },
+  plugins: [],
+};
+export default config;
+```
+
+---
+
+## FILE: postcss.config.mjs
+
+```js
+/** @type {import('postcss-load-config').Config} */
+const config = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+
+export default config;
+```
+
+---
+
+## FILE: .gitignore
+
+```gitignore
+# dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug / local logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+buildlog.txt
+
+# local env files
+.env*.local
+.env
+!.env.example
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+```
+
+---
+
+## FILE: .eslintrc.json
+
+```json
+{
+  "extends": "next/core-web-vitals"
+}
+```
+
+---
+
+## FILE: .env.example
+
+```env
+# Copy this file to `.env.local` for local development, or add these as
+# Environment Variables in the Vercel dashboard for deployment.
+
+# Canonical site origin (no trailing slash).
+# Optional on Vercel: the app automatically falls back to VERCEL_URL.
+NEXT_PUBLIC_SITE_URL=https://your-domain.com
+
+# Google AdSense publisher client ID, e.g. ca-pub-1234567890123456.
+# Leave empty to disable the AdSense script entirely.
+NEXT_PUBLIC_ADSENSE_CLIENT=
+
+# Optional: replace the placeholder in public/ads.txt with your real publisher ID.
+# google.com, pub-1234567890123456, DIRECT, f08c47fec0942fa0
+```
+
+---
+
+## FILE: public/ads.txt
+
+```txt
+google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0
+```
+
+---
+
+## FILE: public/.nojekyll
+
+```text
+
+```
+
+---
+
+## FILE: src/app/layout.tsx
+
+```tsx
+import type { Metadata } from "next";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "Irtiqaa | ارتقاء",
+  description: "A multilingual self-development platform — منصة تطوير ذات متعددة اللغات",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return children;
+}
+```
+
+---
+
+## FILE: src/app/globals.css
+
+```css
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #faf8f5;
+  --ink: #1f2d2a;
+  --muted: #5f6f6a;
+  --accent: #3f8d79;
+  --accent-dark: #295b50;
+  --line: #e7e2da;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body), system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display), Georgia, serif;
+}
+
+/* subtle paper texture */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(63, 141, 121, 0.035) 1px, transparent 1px);
+  background-size: 22px 22px;
+  z-index: 0;
+}
+
+main, header, footer {
+  position: relative;
+  z-index: 1;
+}
+
+.container-page {
+  @apply mx-auto w-full max-w-6xl px-5 sm:px-8;
+}
+
+.btn-primary {
+  @apply inline-flex items-center gap-2 rounded-full bg-brand-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-brand-700 hover:shadow-soft;
+}
+.btn-secondary {
+  @apply inline-flex items-center gap-2 rounded-full border border-brand-600/30 px-6 py-3 text-sm font-semibold text-brand-800 transition hover:bg-brand-50;
+}
+
+.card {
+  @apply rounded-2xl border border-[#e9e4db] bg-white/80 backdrop-blur-sm shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-soft;
+}
+
+.tag {
+  @apply inline-flex items-center rounded-full bg-brand-50 px-3 py-1 text-xs font-medium text-brand-700;
+}
+
+/* Article prose */
+.prose-article {
+  color: #2a3a36;
+  font-size: 1.08rem;
+  line-height: 2;
+}
+.prose-article h2 {
+  font-family: var(--font-display), Georgia, serif;
+  color: #1f3a34;
+  font-size: 1.7rem;
+  line-height: 1.4;
+  margin-top: 2.2rem;
+  margin-bottom: 0.8rem;
+  font-weight: 700;
+}
+.prose-article h3 {
+  font-family: var(--font-display), Georgia, serif;
+  color: #26443d;
+  font-size: 1.3rem;
+  margin-top: 1.6rem;
+  margin-bottom: 0.6rem;
+  font-weight: 700;
+}
+.prose-article p {
+  margin-bottom: 1.2rem;
+}
+.prose-article ul, .prose-article ol {
+  margin: 1rem 0 1.4rem;
+  padding-inline-start: 1.5rem;
+}
+.prose-article li {
+  margin-bottom: 0.6rem;
+  list-style: disc;
+}
+.prose-article ol li {
+  list-style: decimal;
+}
+.prose-article blockquote {
+  border-inline-start: 4px solid #8ac7b3;
+  background: #f3f8f6;
+  padding: 1rem 1.25rem;
+  border-radius: 0 0.75rem 0.75rem 0;
+  margin: 1.5rem 0;
+  color: #35524b;
+  font-style: italic;
+}
+.prose-article strong {
+  color: #1f3a34;
+}
+.prose-article a {
+  color: #307161;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.fade-up {
+  animation: fadeUp 0.7s ease both;
+}
+.fade-up-delay-1 { animation-delay: 0.1s; }
+.fade-up-delay-2 { animation-delay: 0.2s; }
+.fade-up-delay-3 { animation-delay: 0.3s; }
+
+.reading-progress {
+  position: fixed;
+  top: 0;
+  inset-inline-start: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #8ac7b3, #3f8d79, #213e38);
+  z-index: 100;
+  transition: width 0.1s linear;
+}
+
+/* --- Modern polish: focus, motion, and navigation affordances --- */
+:focus-visible {
+  outline: 3px solid rgba(63, 141, 121, 0.55);
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+
+::selection {
+  background: #b9dfd1;
+  color: #0f2421;
+}
+
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  inset-inline-start: 0.75rem;
+  z-index: 200;
+  transform: translateY(-160%);
+  border-radius: 9999px;
+  background: #213e38;
+  padding: 0.6rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: 0 12px 30px rgba(15, 36, 33, 0.25);
+  transition: transform 0.2s ease;
+}
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+.back-to-top {
+  position: fixed;
+  bottom: 1.5rem;
+  inset-inline-end: 1.5rem;
+  z-index: 60;
+  display: inline-flex;
+  height: 2.85rem;
+  width: 2.85rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 1px solid rgba(41, 91, 80, 0.25);
+  background: rgba(255, 255, 255, 0.9);
+  color: #295b50;
+  box-shadow: 0 10px 30px rgba(33, 62, 56, 0.14);
+  backdrop-filter: blur(10px);
+  transition: transform 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+.back-to-top:hover {
+  transform: translateY(-3px);
+  background: #295b50;
+  color: #fff;
+}
+
+/* Soft aurora layers used behind hero surfaces */
+.aurora-dot {
+  background: linear-gradient(135deg, rgba(138, 199, 179, 0.75), rgba(234, 223, 205, 0.65));
+  filter: blur(52px);
+}
+
+.glass-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.74));
+  border: 1px solid rgba(233, 228, 219, 0.95);
+  box-shadow: 0 18px 50px rgba(33, 62, 56, 0.08);
+  backdrop-filter: blur(14px);
+}
+
+.card {
+  box-shadow: 0 4px 18px rgba(33, 62, 56, 0.05);
+}
+.card:hover {
+  box-shadow: 0 18px 45px rgba(33, 62, 56, 0.12);
+}
+
+.prose-article > :first-child {
+  margin-top: 0;
+}
+.prose-article h2,
+.prose-article h3 {
+  scroll-margin-top: 7rem;
+}
+.prose-article code {
+  border-radius: 0.4rem;
+  background: #f1f5f3;
+  padding: 0.15rem 0.35rem;
+  font-size: 0.92em;
+}
+.prose-article pre {
+  overflow-x: auto;
+  border-radius: 0.9rem;
+  background: #17332d;
+  color: #e7f2ee;
+  padding: 1.1rem 1.25rem;
+}
+.prose-article pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+.prose-article a:hover {
+  color: #213e38;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+```
+
+---
+
+## FILE: src/app/icon.svg
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5aa892"/>
+      <stop offset="1" stop-color="#213e38"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#g)"/>
+  <path d="M20 43V23l12 12 12-12v20" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".95"/>
+  <circle cx="32" cy="18" r="3.4" fill="#d9f0e7"/>
+</svg>
+```
+
+---
+
+## FILE: src/app/page.tsx
+
+```tsx
+import Link from "next/link";
+
+export default function RootPage() {
+  return (
+    <main
+      style={{
+        minHeight: "100vh",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontFamily: "system-ui, -apple-system, sans-serif",
+        background: "#faf8f5",
+        color: "#1f2d2a",
+        padding: "24px",
+      }}
+    >
+      <div style={{ textAlign: "center", maxWidth: 480 }}>
+        <p style={{ fontSize: 14, letterSpacing: 1, color: "#3f8d79", marginBottom: 10 }}>IRTIQAA / ارتقاء</p>
+        <h1 style={{ fontSize: 32, margin: "0 0 10px" }}>اختر اللغة / Choose language</h1>
+        <p style={{ color: "#5f6f6a", marginBottom: 24 }}>Select your preferred language to continue.</p>
+        <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
+          <Link href="/ar" style={{ padding: "12px 22px", borderRadius: 999, background: "#307161", color: "#fff", textDecoration: "none", fontWeight: 600 }}>العربية</Link>
+          <Link href="/fr" style={{ padding: "12px 22px", borderRadius: 999, border: "1px solid #b9dfd1", color: "#295b50", textDecoration: "none", fontWeight: 600 }}>Français</Link>
+          <Link href="/en" style={{ padding: "12px 22px", borderRadius: 999, border: "1px solid #b9dfd1", color: "#295b50", textDecoration: "none", fontWeight: 600 }}>English</Link>
+        </div>
+      </div>
+    </main>
+  );
+}
+```
+
+---
+
+## FILE: src/app/robots.ts
+
+```ts
+import type { MetadataRoute } from "next";
+import { getSiteUrl } from "@/lib/site";
+
+export default function robots(): MetadataRoute.Robots {
+  const site = getSiteUrl();
+  return {
+    rules: { userAgent: "*", allow: "/" },
+    sitemap: `${site}/sitemap.xml`,
+    host: site,
+  };
+}
+```
+
+---
+
+## FILE: src/app/sitemap.ts
+
+```ts
+import type { MetadataRoute } from "next";
+import { locales } from "@/lib/i18n";
+import { getArticles, categoryIds } from "@/lib/articles";
+import { getSiteUrl } from "@/lib/site";
+
+export default function sitemap(): MetadataRoute.Sitemap {
+  const site = getSiteUrl();
+  const now = new Date();
+  const entries: MetadataRoute.Sitemap = [];
+
+  for (const lang of locales) {
+    entries.push({ url: `${site}/${lang}`, lastModified: now, changeFrequency: "daily", priority: 1 });
+    entries.push({ url: `${site}/${lang}/about`, lastModified: now, changeFrequency: "monthly", priority: 0.6 });
+    entries.push({ url: `${site}/${lang}/privacy`, lastModified: now, changeFrequency: "yearly", priority: 0.3 });
+    entries.push({ url: `${site}/${lang}/terms`, lastModified: now, changeFrequency: "yearly", priority: 0.3 });
+    for (const id of categoryIds) {
+      entries.push({ url: `${site}/${lang}/section/${id}`, lastModified: now, changeFrequency: "weekly", priority: 0.7 });
+    }
+    for (const a of getArticles(lang as any)) {
+      entries.push({ url: `${site}/${lang}/article/${a.slug}`, lastModified: new Date(a.date), changeFrequency: "monthly", priority: 0.8 });
+    }
+  }
+  return entries;
+}
+```
+
+---
+
+## FILE: src/app/[lang]/layout.tsx
+
+```tsx
+import type { Metadata, Viewport } from "next";
+import { Noto_Naskh_Arabic, IBM_Plex_Sans_Arabic } from "next/font/google";
+import Navbar from "@/components/Navbar";
+import Footer from "@/components/Footer";
+import CookieNotice from "@/components/CookieNotice";
+import AdSenseScript from "@/components/AdSenseScript";
+import BackToTop from "@/components/BackToTop";
+import { dirForLocale, getDictionary, isLocale, locales, type Locale } from "@/lib/i18n";
+import { getSiteUrl } from "@/lib/site";
+
+const displayFont = Noto_Naskh_Arabic({
+  subsets: ["arabic", "latin"],
+  variable: "--font-display",
+  weight: ["400", "600", "700"],
+  display: "swap",
+});
+
+const bodyFont = IBM_Plex_Sans_Arabic({
+  subsets: ["arabic", "latin"],
+  variable: "--font-body",
+  weight: ["300", "400", "500", "600", "700"],
+  display: "swap",
+});
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#3f8d79",
+  colorScheme: "light",
+};
+
+export async function generateStaticParams() {
+  return locales.map((lang) => ({ lang }));
+}
+
+export async function generateMetadata({ params }: { params: { lang: string } }): Promise<Metadata> {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const titles: Record<Locale, string> = {
+    ar: "ارتقاء | منصة تطوير الذات",
+    fr: "Irtiqaa | Plateforme de développement personnel",
+    en: "Irtiqaa | Self-Development Platform",
+  };
+  const descriptions: Record<Locale, string> = {
+    ar: "مقالات عميقة وعملية في تطوير الذات، الإنتاجية، والصحة النفسية — بالعربية والفرنسية والإنجليزية.",
+    fr: "Articles profonds et pratiques sur le développement personnel, la productivité et le bien-être mental.",
+    en: "Deep, practical articles on self-growth, productivity, and mental well-being.",
+  };
+  const site = getSiteUrl();
+  return {
+    metadataBase: new URL(site),
+    title: { default: titles[lang], template: `%s | ${t.brand}` },
+    description: descriptions[lang],
+    alternates: {
+      canonical: `/${lang}`,
+      languages: { ar: "/ar", fr: "/fr", en: "/en" },
+    },
+    openGraph: {
+      title: titles[lang],
+      description: descriptions[lang],
+      url: `/${lang}`,
+      siteName: t.brand,
+      locale: lang === "ar" ? "ar_AR" : lang === "fr" ? "fr_FR" : "en_US",
+      type: "website",
+    },
+    robots: { index: true, follow: true },
+  };
+}
+
+export default function LangLayout({
+  children,
+  params,
+}: {
+  children: React.ReactNode;
+  params: { lang: string };
+}) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const dir = dirForLocale(lang);
+  const t = getDictionary(lang);
+  return (
+    <html lang={lang} dir={dir} className={`${displayFont.variable} ${bodyFont.variable}`}>
+      <head>
+        <link rel="preconnect" href="https://images.unsplash.com" />
+        <link rel="dns-prefetch" href="https://images.unsplash.com" />
+        {process.env.NEXT_PUBLIC_ADSENSE_CLIENT && (
+          <link rel="preconnect" href="https://pagead2.googlesyndication.com" crossOrigin="anonymous" />
+        )}
+      </head>
+      <body className="antialiased">
+        <a href="#main-content" className="skip-link">{t.a11y.skip}</a>
+        <Navbar lang={lang} />
+        <main id="main-content" tabIndex={-1} className="min-h-[70vh] focus:outline-none">{children}</main>
+        <Footer lang={lang} />
+        <CookieNotice lang={lang} />
+        <AdSenseScript />
+        <BackToTop label={t.a11y.backToTop} />
+      </body>
+    </html>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/page.tsx
+
+```tsx
+import Link from "next/link";
+import Image from "next/image";
+import { getDictionary, isLocale, type Locale } from "@/lib/i18n";
+import { getArticles, formatDate, getArticlesByCategory, categoryIds } from "@/lib/articles";
+
+export default function HomePage({ params }: { params: { lang: string } }) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const articles = getArticles(lang);
+
+  const categoryIcons: Record<string, string> = {
+    curiosity: "🔍",
+    relationships: "🤝",
+    discipline: "⚡",
+    "self-awareness": "🧭",
+  };
+
+  return (
+    <div>
+      {/* Hero */}
+      <section className="relative overflow-hidden border-b border-[#e9e4db]" aria-labelledby="hero-title">
+        <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
+          <div className="aurora-dot absolute -top-24 -end-24 h-80 w-80 rounded-full" />
+          <div className="aurora-dot absolute bottom-0 start-10 h-56 w-56 rounded-full opacity-70" />
+        </div>
+        <div className="container-page py-20 md:py-28 grid md:grid-cols-12 gap-10 items-center">
+          <div className="md:col-span-7">
+            <p className="fade-up inline-flex items-center gap-2 rounded-full border border-brand-200 bg-white/70 px-4 py-1.5 text-xs font-semibold tracking-wide text-brand-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-brand-500" />
+              {t.hero.eyebrow}
+            </p>
+            <h1 id="hero-title" className="fade-up fade-up-delay-1 mt-6 font-display text-4xl sm:text-5xl md:text-6xl font-bold leading-[1.15] tracking-tight text-brand-950">
+              {t.hero.title}
+            </h1>
+            <p className="fade-up fade-up-delay-2 mt-6 max-w-2xl text-base sm:text-lg leading-8 text-[#5a6a66]">
+              {t.hero.subtitle}
+            </p>
+            <div className="fade-up fade-up-delay-3 mt-9 flex flex-wrap items-center gap-4">
+              <a href="#articles" className="btn-primary">
+                {t.hero.cta}
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className={lang === "ar" ? "rotate-180" : ""}>
+                  <path d="M5 12h14m-6-5 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </a>
+              <Link href={`/${lang}/about`} className="btn-secondary">
+                {t.hero.secondary}
+              </Link>
+            </div>
+          </div>
+          <div className="md:col-span-5 fade-up fade-up-delay-2">
+            <div className="relative mx-auto max-w-md">
+              <div className="absolute -inset-4 rounded-[2rem] bg-gradient-to-br from-brand-100/80 to-[#efe6d8]/70 rotate-2" />
+              <div className="glass-card relative rounded-[1.75rem] p-8">
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="h-12 w-12 rounded-2xl bg-brand-700 flex items-center justify-center text-white font-display text-xl font-bold">
+                    {lang === "ar" ? "ار" : "Ir"}
+                  </div>
+                  <div>
+                    <p className="font-display text-xl font-bold text-brand-900">{t.brand}</p>
+                    <p className="text-xs text-[#7a8a86]">{t.tagline}</p>
+                  </div>
+                </div>
+                <div className="space-y-4">
+                  {(lang === "ar"
+                    ? ["اقرأ بعمق، لا بسرعة.", "عادة صغيرة كل يوم = تغيير كبير.", "رفاهك النفسي أولوية، لا رفاهية."]
+                    : lang === "fr"
+                    ? ["Lisez en profondeur, pas en vitesse.", "Une petite habitude par jour = un grand changement.", "Votre bien-être mental est une priorité."]
+                    : ["Read deeply, not quickly.", "One small habit a day = big change.", "Your mental well-being is a priority."]
+                  ).map((quote, i) => (
+                    <div key={i} className="flex gap-3 items-start">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500" />
+                      <p className="text-sm leading-7 text-[#4e5f5a] font-medium">{quote}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-7 pt-5 border-t border-[#eee9e1] flex items-center justify-between">
+                  <span className="text-xs text-[#7a8a86]">{lang === "ar" ? "٣ لغات" : lang === "fr" ? "3 langues" : "3 languages"}</span>
+                  <span className="flex gap-1.5">
+                    {["AR", "FR", "EN"].map((l) => (
+                      <span key={l} className="rounded-md bg-brand-50 px-2 py-1 text-[10px] font-semibold text-brand-700">{l}</span>
+                    ))}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Sections / Categories */}
+      <section id="sections" className="py-16 md:py-20">
+        <div className="container-page">
+          <div className="max-w-2xl mb-10">
+            <p className="text-sm font-semibold text-brand-700 mb-2 tracking-wide">{t.nav.sections}</p>
+            <h2 className="font-display text-3xl md:text-4xl font-bold text-brand-950">
+              {lang === "ar" ? "تصفّح حسب ما تحتاجه الآن" : lang === "fr" ? "Parcourez selon ce dont vous avez besoin" : "Browse by what you need right now"}
+            </h2>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {categoryIds.map((id) => {
+              const count = getArticlesByCategory(lang, id).length;
+              return (
+                <Link key={id} href={`/${lang}/section/${id}`} className="group rounded-2xl border border-[#e9e4db] bg-white/70 p-6 hover:shadow-soft hover:-translate-y-1 transition duration-300">
+                  <div className="text-2xl mb-4">{categoryIcons[id]}</div>
+                  <h3 className="font-display text-lg font-bold text-brand-900 mb-2 group-hover:text-brand-700 transition">{t.categories[id]}</h3>
+                  <p className="text-sm leading-7 text-[#647370] mb-4">{t.categoryDescriptions[id]}</p>
+                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-brand-700">
+                    {count} {lang === "ar" ? "مقال" : lang === "fr" ? "articles" : "articles"}
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" className={lang === "ar" ? "rotate-180" : ""}><path d="M5 12h14m-6-5 5 5-5 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Articles */}
+      <section id="articles" className="py-16 md:py-20 bg-[#f4f1eb]/60 border-y border-[#e9e4db]">
+        <div className="container-page">
+          <div className="flex items-end justify-between gap-6 mb-10 flex-wrap">
+            <div>
+              <p className="text-sm font-semibold text-brand-700 mb-2 tracking-wide">{t.home.latest}</p>
+              <h2 className="font-display text-3xl md:text-4xl font-bold text-brand-950">{t.home.latestSub}</h2>
+            </div>
+            <span className="text-sm text-[#7a8a86]">{articles.length} {lang === "ar" ? "مقال" : lang === "fr" ? "articles" : "articles"}</span>
+          </div>
+
+          {articles.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#d8d2c8] bg-white/60 p-12 text-center text-[#6b7c77]">
+              {lang === "ar" ? "لا توجد مقالات بعد. سيقوم سكربت النشر بإضافة مقالات قريبًا." : lang === "fr" ? "Aucun article pour le moment." : "No articles yet. The publishing script will add some soon."}
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-7">
+              {articles.map((article) => (
+                <Link key={article.slug} href={`/${lang}/article/${article.slug}`} className="card group overflow-hidden flex flex-col">
+                  <div className="relative aspect-[16/10] overflow-hidden bg-brand-100">
+                    <Image
+                      src={article.cover}
+                      alt={article.title}
+                      fill
+                      className="object-cover transition duration-500 group-hover:scale-[1.03]"
+                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                    />
+                  </div>
+                  <div className="p-6 flex flex-col flex-1">
+                    <div className="flex flex-wrap gap-2 mb-3">
+                      {article.category && (
+                        <span className="inline-flex items-center rounded-full bg-[#efe9df] px-3 py-1 text-xs font-medium text-[#6a5a45]">
+                          {t.categories[article.category as keyof typeof t.categories] || article.category}
+                        </span>
+                      )}
+                      {article.tags.slice(0, 1).map((tag) => (
+                        <span key={tag} className="tag">{tag}</span>
+                      ))}
+                    </div>
+                    <h3 className="font-display text-xl font-bold text-brand-950 leading-snug group-hover:text-brand-700 transition">
+                      {article.title}
+                    </h3>
+                    <p className="mt-3 text-sm leading-7 text-[#647370] line-clamp-3 flex-1">{article.excerpt}</p>
+                    <div className="mt-5 pt-4 border-t border-[#eee9e1] flex items-center justify-between gap-3 text-xs text-[#7a8a86]">
+                      <span>{formatDate(article.date, lang)}</span>
+                      <span className="inline-flex items-center gap-1 text-brand-700 font-semibold">
+                        {t.home.readMore}
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" className={lang === "ar" ? "rotate-180" : ""}>
+                          <path d="M5 12h14m-6-5 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+                        </svg>
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/not-found.tsx
+
+```tsx
+import Link from "next/link";
+
+export default function NotFound() {
+  return (
+    <div className="container-page py-24">
+      <div className="mx-auto max-w-xl rounded-3xl border border-[#e9e4db] bg-white/80 p-10 text-center shadow-soft">
+        <p className="text-sm font-semibold tracking-wide text-brand-700">404</p>
+        <h1 className="mt-3 font-display text-3xl font-bold text-brand-950">
+          Page not found / الصفحة غير موجودة / Page introuvable
+        </h1>
+        <p className="mt-4 text-sm leading-7 text-[#647370]">
+          The page you are looking for may have moved. / ربما تم نقل الصفحة التي تبحث عنها. / Cette page a peut-être été déplacée.
+        </p>
+        <div className="mt-8 flex flex-wrap justify-center gap-3">
+          <Link href="/ar" className="btn-primary">العربية</Link>
+          <Link href="/fr" className="btn-secondary">Français</Link>
+          <Link href="/en" className="btn-secondary">English</Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/article/[slug]/page.tsx
+
+```tsx
+import Link from "next/link";
+import Image from "next/image";
+import { notFound } from "next/navigation";
+import { marked } from "marked";
+import { getDictionary, isLocale, locales, type Locale } from "@/lib/i18n";
+import { getArticle, getArticles, getRelatedArticles, formatDate } from "@/lib/articles";
+import { sanitizeArticleHtml } from "@/lib/sanitize";
+import { getSiteUrl } from "@/lib/site";
+import ReadingTools from "@/components/ReadingTools";
+import ShareTools from "@/components/ShareTools";
+import type { Metadata } from "next";
+
+export function generateStaticParams() {
+  const params: { lang: string; slug: string }[] = [];
+  for (const lang of locales) {
+    for (const a of getArticles(lang)) {
+      params.push({ lang, slug: a.slug });
+    }
+  }
+  return params;
+}
+
+export async function generateMetadata({ params }: { params: { lang: string; slug: string } }): Promise<Metadata> {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const article = getArticle(lang, params.slug);
+  if (!article) return {};
+  const canonical = `/${lang}/article/${article.slug}`;
+  const availableLanguages = Object.fromEntries(
+    locales
+      .filter((l) => Boolean(getArticle(l, article.slug)))
+      .map((l) => [l, `/${l}/article/${article.slug}`])
+  );
+  return {
+    title: article.title,
+    description: article.excerpt,
+    alternates: { canonical, languages: availableLanguages },
+    openGraph: {
+      title: article.title,
+      description: article.excerpt,
+      url: `${getSiteUrl()}${canonical}`,
+      siteName: getDictionary(lang).brand,
+      locale: lang === "ar" ? "ar_AR" : lang === "fr" ? "fr_FR" : "en_US",
+      images: [article.cover],
+      type: "article",
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: article.title,
+      description: article.excerpt,
+      images: [article.cover],
+    },
+  };
+}
+
+export default async function ArticlePage({ params }: { params: { lang: string; slug: string } }) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const article = getArticle(lang, params.slug);
+  if (!article) notFound();
+
+  const html = sanitizeArticleHtml(await marked.parse(article.content));
+  const related = getRelatedArticles(lang, article.slug, 3);
+
+  return (
+    <div>
+      {/* Header */}
+      <section className="border-b border-[#e9e4db] bg-gradient-to-b from-brand-50/60 to-transparent">
+        <div className="container-page py-10 md:py-14">
+          <Link href={`/${lang}#articles`} className="inline-flex items-center gap-2 text-sm font-medium text-brand-700 hover:text-brand-800 mb-8">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className={lang === "ar" ? "" : "rotate-180"}>
+              <path d="M5 12h14m-6-5 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            {t.article.back}
+          </Link>
+
+          <div className="max-w-4xl">
+            <div className="flex flex-wrap gap-2 mb-5">
+              {article.tags.map((tag) => (
+                <span key={tag} className="tag">{tag}</span>
+              ))}
+            </div>
+            <h1 className="font-display text-3xl sm:text-4xl md:text-5xl font-bold leading-[1.2] tracking-tight text-brand-950">
+              {article.title}
+            </h1>
+            <p className="mt-5 text-lg leading-8 text-[#5f6f6a] max-w-3xl">{article.excerpt}</p>
+            <div className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#6b7c77]">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-8 w-8 rounded-full bg-brand-100 text-brand-700 flex items-center justify-center font-semibold text-xs">
+                  {article.author.slice(0, 1)}
+                </span>
+                <span>{t.article.by} <span className="font-medium text-[#445451]">{article.author}</span></span>
+              </span>
+              <span className="h-1 w-1 rounded-full bg-[#c9c2b8]" />
+              <span>{formatDate(article.date, lang)}</span>
+              <span className="h-1 w-1 rounded-full bg-[#c9c2b8]" />
+              <span>{article.readingTime} {t.article.minutes}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Cover */}
+      <div className="container-page -mt-2 md:mt-0">
+        <div className="relative mt-8 aspect-[21/9] w-full overflow-hidden rounded-3xl border border-[#e6e0d6] bg-brand-100 shadow-soft">
+          <Image
+            src={article.cover}
+            alt={article.title}
+            fill
+            priority
+            className="object-cover"
+            sizes="(max-width: 1200px) 100vw, 1200px"
+          />
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="container-page py-10 md:py-14">
+        <div className="mx-auto max-w-3xl">
+          <ReadingTools
+            lang={lang}
+            content={article.content}
+            labels={{ listen: t.article.listen, stop: t.article.stop, progress: t.article.progress }}
+          />
+
+          <article
+            className="prose-article"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+
+          {/* Share / bottom */}
+          <div className="mt-14 pt-8 border-t border-[#e7e2da]">
+            <ShareTools
+              title={article.title}
+              labels={{
+                share: t.article.share,
+                copy: t.a11y.copy,
+                copied: t.a11y.copied,
+                nativeShare: t.a11y.nativeShare,
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Related */}
+      {related.length > 0 && (
+        <section className="py-14 bg-[#f4f1eb]/60 border-t border-[#e9e4db]">
+          <div className="container-page">
+            <h2 className="font-display text-2xl md:text-3xl font-bold text-brand-950 mb-8">{t.article.related}</h2>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-7">
+              {related.map((a) => (
+                <Link key={a.slug} href={`/${lang}/article/${a.slug}`} className="card group overflow-hidden flex flex-col">
+                  <div className="relative aspect-[16/10] overflow-hidden bg-brand-100">
+                    <Image src={a.cover} alt={a.title} fill className="object-cover transition duration-500 group-hover:scale-[1.03]" sizes="(max-width: 768px) 100vw, 33vw" />
+                  </div>
+                  <div className="p-5 flex flex-col flex-1">
+                    <p className="text-xs text-[#7a8a86] mb-2">{formatDate(a.date, lang)}</p>
+                    <h3 className="font-display text-lg font-bold text-brand-950 leading-snug group-hover:text-brand-700 transition">{a.title}</h3>
+                    <p className="mt-2 text-sm leading-7 text-[#647370] line-clamp-2">{a.excerpt}</p>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/section/[id]/page.tsx
+
+```tsx
+import Link from "next/link";
+import Image from "next/image";
+import { notFound } from "next/navigation";
+import { getDictionary, isLocale, locales, type Locale } from "@/lib/i18n";
+import { getArticlesByCategory, categoryIds, formatDate } from "@/lib/articles";
+import type { Metadata } from "next";
+
+export function generateStaticParams() {
+  const params: { lang: string; id: string }[] = [];
+  for (const lang of locales) {
+    for (const id of categoryIds) params.push({ lang, id });
+  }
+  return params;
+}
+
+export async function generateMetadata({ params }: { params: { lang: string; id: string } }): Promise<Metadata> {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const id = params.id as any;
+  const name = t.categories[id as keyof typeof t.categories];
+  if (!name) return {};
+  return { title: name, description: t.categoryDescriptions[id as keyof typeof t.categoryDescriptions] };
+}
+
+export default function SectionPage({ params }: { params: { lang: string; id: string } }) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const id = params.id;
+  if (!categoryIds.includes(id as any)) notFound();
+  const catId = id as keyof typeof t.categories;
+  const name = t.categories[catId];
+  const desc = t.categoryDescriptions[catId];
+  const articles = getArticlesByCategory(lang, id);
+
+  return (
+    <div>
+      <section className="border-b border-[#e9e4db] bg-gradient-to-b from-brand-50/60 to-transparent">
+        <div className="container-page py-14 md:py-18">
+          <Link href={`/${lang}#sections`} className="inline-flex items-center gap-2 text-sm font-medium text-brand-700 hover:text-brand-800 mb-6">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className={lang === "ar" ? "" : "rotate-180"}>
+              <path d="M5 12h14m-6-5 5 5-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+            {t.nav.sections}
+          </Link>
+          <p className="text-sm font-semibold text-brand-700 mb-3 tracking-wide">{t.brand}</p>
+          <h1 className="font-display text-4xl md:text-5xl font-bold text-brand-950">{name}</h1>
+          <p className="mt-5 max-w-2xl text-lg leading-8 text-[#5f6f6a]">{desc}</p>
+        </div>
+      </section>
+
+      <section className="py-14 md:py-18">
+        <div className="container-page">
+          {articles.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#d8d2c8] bg-white/60 p-12 text-center text-[#6b7c77]">
+              {lang === "ar" ? "لا توجد مقالات في هذا القسم بعد." : lang === "fr" ? "Aucun article dans cette rubrique pour le moment." : "No articles in this section yet."}
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-7">
+              {articles.map((article) => (
+                <Link key={article.slug} href={`/${lang}/article/${article.slug}`} className="card group overflow-hidden flex flex-col">
+                  <div className="relative aspect-[16/10] overflow-hidden bg-brand-100">
+                    <Image src={article.cover} alt={article.title} fill className="object-cover transition duration-500 group-hover:scale-[1.03]" sizes="(max-width: 768px) 100vw, 33vw" />
+                  </div>
+                  <div className="p-6 flex flex-col flex-1">
+                    <div className="flex flex-wrap gap-2 mb-3">
+                      {article.tags.slice(0, 2).map((tag) => (<span key={tag} className="tag">{tag}</span>))}
+                    </div>
+                    <h3 className="font-display text-xl font-bold text-brand-950 leading-snug group-hover:text-brand-700 transition">{article.title}</h3>
+                    <p className="mt-3 text-sm leading-7 text-[#647370] line-clamp-3 flex-1">{article.excerpt}</p>
+                    <div className="mt-5 pt-4 border-t border-[#eee9e1] flex items-center justify-between gap-3 text-xs text-[#7a8a86]">
+                      <span>{formatDate(article.date, lang)}</span>
+                      <span className="inline-flex items-center gap-1 text-brand-700 font-semibold">{t.home.readMore}</span>
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/about/page.tsx
+
+```tsx
+import { getDictionary, isLocale, type Locale } from "@/lib/i18n";
+import type { Metadata } from "next";
+
+export async function generateMetadata({ params }: { params: { lang: string } }): Promise<Metadata> {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  return { title: t.about.title };
+}
+
+export default function AboutPage({ params }: { params: { lang: string } }) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+
+  const values = {
+    ar: [
+      { title: "محتوى موثوق", desc: "نحرص على الدقة والوضوح وتقديم قيمة حقيقية في كل مقال." },
+      { title: "بساطة وعُمق", desc: "نكتب بلغة قريبة، لكننا لا نتنازل عن العمق والمعنى." },
+      { title: "قابل للتطبيق", desc: "كل فكرة نشاركها تتحول إلى خطوة عملية يمكنك البدء بها." },
+    ],
+    fr: [
+      { title: "Contenu fiable", desc: "Nous privilégions la clarté, la précision et la valeur réelle." },
+      { title: "Simple et profond", desc: "Un langage accessible, sans sacrifier la profondeur." },
+      { title: "Actionnable", desc: "Chaque idée se traduit en une étape concrète à appliquer." },
+    ],
+    en: [
+      { title: "Trustworthy content", desc: "We value clarity, accuracy, and real usefulness in every article." },
+      { title: "Simple yet deep", desc: "Accessible language without sacrificing depth or meaning." },
+      { title: "Actionable", desc: "Every idea comes with a practical step you can start today." },
+    ],
+  }[lang];
+
+  return (
+    <div>
+      <section className="border-b border-[#e9e4db] bg-gradient-to-b from-brand-50/60 to-transparent">
+        <div className="container-page py-16 md:py-20">
+          <p className="text-sm font-semibold text-brand-700 mb-3 tracking-wide">{t.brand}</p>
+          <h1 className="font-display text-4xl md:text-5xl font-bold text-brand-950">{t.about.title}</h1>
+          <p className="mt-5 max-w-2xl text-lg leading-8 text-[#5f6f6a]">{t.tagline}</p>
+        </div>
+      </section>
+
+      <section className="py-14 md:py-18">
+        <div className="container-page grid md:grid-cols-12 gap-10">
+          <div className="md:col-span-7">
+            <div className="space-y-6">
+              {t.about.body.map((p, i) => (
+                <p key={i} className="text-base leading-9 text-[#445451]">{p}</p>
+              ))}
+            </div>
+          </div>
+          <div className="md:col-span-5">
+            <div className="rounded-3xl border border-[#e6e0d6] bg-white p-8 shadow-soft">
+              <div className="h-14 w-14 rounded-2xl bg-brand-700 text-white flex items-center justify-center font-display text-2xl font-bold mb-5">
+                {lang === "ar" ? "ار" : "Ir"}
+              </div>
+              <p className="font-display text-2xl font-bold text-brand-950 mb-2">{t.brand}</p>
+              <p className="text-sm leading-7 text-[#647370]">
+                {lang === "ar"
+                  ? "منصة مستقلة تُنشر بالعربية والفرنسية والإنجليزية، ومكرسة لمساعدتك على النمو بوعي."
+                  : lang === "fr"
+                  ? "Une plateforme indépendante publiée en arabe, français et anglais, dédiée à votre croissance."
+                  : "An independent platform published in Arabic, French, and English, dedicated to your growth."}
+              </p>
+              <div className="mt-6 pt-5 border-t border-[#eee9e1] flex gap-2">
+                {["AR", "FR", "EN"].map((l) => (
+                  <span key={l} className="rounded-md bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700">{l}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="py-14 bg-[#f4f1eb]/60 border-y border-[#e9e4db]">
+        <div className="container-page">
+          <h2 className="font-display text-2xl md:text-3xl font-bold text-brand-950 mb-8">
+            {lang === "ar" ? "قيمنا" : lang === "fr" ? "Nos valeurs" : "Our values"}
+          </h2>
+          <div className="grid sm:grid-cols-3 gap-6">
+            {values.map((v) => (
+              <div key={v.title} className="rounded-2xl border border-[#e9e4db] bg-white p-7">
+                <div className="h-2 w-10 rounded-full bg-brand-400 mb-5" />
+                <h3 className="font-display text-xl font-bold text-brand-900 mb-2">{v.title}</h3>
+                <p className="text-sm leading-7 text-[#647370]">{v.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="py-14">
+        <div className="container-page">
+          <div className="rounded-3xl border border-[#e6e0d6] bg-white p-8 md:p-10 max-w-3xl">
+            <h2 className="font-display text-2xl font-bold text-brand-950 mb-3">
+              {lang === "ar" ? "تواصل معنا" : lang === "fr" ? "Contact" : "Contact"}
+            </h2>
+            <p className="text-sm leading-7 text-[#5f6f6a] mb-5">
+              {lang === "ar"
+                ? "للاستفسارات أو الملاحظات أو طلبات التعاون، يمكنك مراسلتنا عبر البريد الإلكتروني:"
+                : lang === "fr"
+                ? "Pour toute question, remarque ou collaboration, contactez-nous par e-mail :"
+                : "For questions, feedback, or collaboration, you can reach us by email:"}
+            </p>
+            <a href="mailto:contact@irtiqaa.com" className="inline-flex items-center gap-2 rounded-full bg-brand-50 px-5 py-3 text-sm font-semibold text-brand-800 border border-brand-200 hover:bg-brand-100 transition">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 6h16v12H4V6Z" stroke="currentColor" strokeWidth="1.6"/><path d="m4 7 8 7 8-7" stroke="currentColor" strokeWidth="1.6"/></svg>
+              contact@irtiqaa.com
+            </a>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/privacy/page.tsx
+
+```tsx
+import { getDictionary, isLocale, type Locale } from "@/lib/i18n";
+import type { Metadata } from "next";
+
+export async function generateMetadata({ params }: { params: { lang: string } }): Promise<Metadata> {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  return { title: t.privacy.title };
+}
+
+export default function PrivacyPage({ params }: { params: { lang: string } }) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const p = t.privacy;
+
+  return (
+    <div className="container-page py-16 md:py-20">
+      <div className="max-w-3xl mx-auto">
+        <p className="text-sm font-semibold text-brand-700 mb-3 tracking-wide">{t.brand}</p>
+        <h1 className="font-display text-4xl md:text-5xl font-bold text-brand-950">{p.title}</h1>
+        <p className="mt-4 text-sm text-[#7a8a86]">{p.updated}</p>
+        <p className="mt-8 text-base leading-8 text-[#4f605c]">{p.intro}</p>
+
+        <div className="mt-10 space-y-8">
+          {p.sections.map((s, i) => (
+            <section key={i} className="rounded-2xl border border-[#e9e4db] bg-white p-7">
+              <h2 className="font-display text-xl font-bold text-brand-900 mb-3">{s.h}</h2>
+              <p className="text-sm leading-8 text-[#5a6a66]">{s.p}</p>
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/app/[lang]/terms/page.tsx
+
+```tsx
+import { getDictionary, isLocale, type Locale } from "@/lib/i18n";
+import type { Metadata } from "next";
+
+export async function generateMetadata({ params }: { params: { lang: string } }): Promise<Metadata> {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  return { title: t.terms.title };
+}
+
+export default function TermsPage({ params }: { params: { lang: string } }) {
+  const lang: Locale = isLocale(params.lang) ? params.lang : "ar";
+  const t = getDictionary(lang);
+  const p = t.terms;
+
+  return (
+    <div className="container-page py-16 md:py-20">
+      <div className="max-w-3xl mx-auto">
+        <p className="text-sm font-semibold text-brand-700 mb-3 tracking-wide">{t.brand}</p>
+        <h1 className="font-display text-4xl md:text-5xl font-bold text-brand-950">{p.title}</h1>
+        <p className="mt-4 text-sm text-[#7a8a86]">{p.updated}</p>
+        <p className="mt-8 text-base leading-8 text-[#4f605c]">{p.intro}</p>
+
+        <div className="mt-10 space-y-8">
+          {p.sections.map((s, i) => (
+            <section key={i} className="rounded-2xl border border-[#e9e4db] bg-white p-7">
+              <h2 className="font-display text-xl font-bold text-brand-900 mb-3">{s.h}</h2>
+              <p className="text-sm leading-8 text-[#5a6a66]">{s.p}</p>
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/components/Navbar.tsx
+
+```tsx
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useState } from "react";
+import { getDictionary, localeNames, locales, type Locale } from "@/lib/i18n";
+
+export default function Navbar({ lang }: { lang: Locale }) {
+  const t = getDictionary(lang);
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+  const [langOpen, setLangOpen] = useState(false);
+
+  const switchHref = (target: Locale) => {
+    if (!pathname) return `/${target}`;
+    const parts = pathname.split("/");
+    parts[1] = target;
+    return parts.join("/") || `/${target}`;
+  };
+
+  const navLinks = [
+    { href: `/${lang}`, label: t.nav.home },
+    { href: `/${lang}#sections`, label: t.nav.sections },
+    { href: `/${lang}/about`, label: t.nav.about },
+  ];
+
+  return (
+    <header className="sticky top-0 z-50 border-b border-[#e9e4db]/80 bg-[#faf8f5]/90 backdrop-blur-md">
+      <div className="container-page flex h-18 items-center justify-between gap-4 py-4">
+        <Link href={`/${lang}`} className="group flex items-center gap-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 text-white font-display text-lg font-bold shadow-sm transition group-hover:bg-brand-800">
+            {lang === "ar" ? "ار" : "Ir"}
+          </span>
+          <span className="flex flex-col leading-none">
+            <span className="font-display text-xl font-bold tracking-tight text-brand-900">{t.brand}</span>
+            <span className="mt-1 text-[11px] text-[#6b7c77] hidden sm:block">{t.tagline}</span>
+          </span>
+        </Link>
+
+        {/* Desktop nav */}
+        <nav className="hidden md:flex items-center gap-8">
+          {navLinks.map((l) => {
+            const active = pathname === l.href;
+            return (
+              <Link
+                key={l.href}
+                href={l.href}
+                className={`text-sm font-medium transition hover:text-brand-700 ${active ? "text-brand-700" : "text-[#4a5a56]"}`}
+                aria-current={active ? "page" : undefined}
+              >
+                {l.label}
+              </Link>
+            );
+          })}
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setLangOpen((v) => !v)}
+              className="inline-flex items-center gap-2 rounded-full border border-[#ddd7cc] bg-white px-4 py-2 text-sm font-medium text-[#3f4f4b] hover:border-brand-300 transition"
+              aria-label={t.langSwitch}
+              aria-haspopup="menu"
+              aria-expanded={langOpen}
+              aria-controls="lang-menu"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" className="text-brand-700">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M3 12h18M12 3c2.5 2.5 4 5.5 4 9s-1.5 6.5-4 9c-2.5-2.5-4-5.5-4-9s1.5-6.5 4-9Z" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+              <span>{localeNames[lang]}</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" className={`transition ${langOpen ? "rotate-180" : ""}`}>
+                <path d="M6 9l6 6 6-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </button>
+            {langOpen && (
+              <div id="lang-menu" role="menu" className="absolute end-0 mt-2 w-40 rounded-xl border border-[#e9e4db] bg-white p-1.5 shadow-lg">
+                {locales.map((l) => (
+                  <Link
+                    key={l}
+                    href={switchHref(l)}
+                    onClick={() => setLangOpen(false)}
+                    className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm transition hover:bg-brand-50 ${
+                      l === lang ? "text-brand-700 font-semibold bg-brand-50/60" : "text-[#445451]"
+                    }`}
+                  >
+                    <span>{localeNames[l]}</span>
+                    {l === lang && <span className="h-1.5 w-1.5 rounded-full bg-brand-600" />}
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        </nav>
+
+        {/* Mobile toggle */}
+        <button
+          type="button"
+          className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#ddd7cc] bg-white text-brand-800"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={lang === "ar" ? "القائمة" : lang === "fr" ? "Menu" : "Menu"}
+          aria-expanded={open}
+          aria-controls="mobile-menu"
+        >
+          {open ? (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>
+          )}
+        </button>
+      </div>
+
+      {/* Mobile menu */}
+      {open && (
+        <div id="mobile-menu" className="md:hidden border-t border-[#e9e4db] bg-[#faf8f5]">
+          <div className="container-page py-4 flex flex-col gap-2">
+            {navLinks.map((l) => (
+              <Link
+                key={l.href}
+                href={l.href}
+                onClick={() => setOpen(false)}
+                className="rounded-lg px-3 py-2.5 text-sm font-medium text-[#3f4f4b] hover:bg-brand-50"
+              >
+                {l.label}
+              </Link>
+            ))}
+            <div className="pt-3 mt-2 border-t border-[#e9e4db]">
+              <p className="px-3 pb-2 text-xs font-semibold text-[#7a8a86] uppercase tracking-wide">{t.langSwitch}</p>
+              <div className="flex gap-2 px-1">
+                {locales.map((l) => (
+                  <Link
+                    key={l}
+                    href={switchHref(l)}
+                    onClick={() => setOpen(false)}
+                    className={`flex-1 rounded-lg px-3 py-2 text-center text-sm font-medium border transition ${
+                      l === lang
+                        ? "bg-brand-700 text-white border-brand-700"
+                        : "bg-white text-[#445451] border-[#ddd7cc] hover:border-brand-300"
+                    }`}
+                  >
+                    {localeNames[l]}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </header>
+  );
+}
+```
+
+---
+
+## FILE: src/components/Footer.tsx
+
+```tsx
+import Link from "next/link";
+import { getDictionary, type Locale } from "@/lib/i18n";
+import { categoryIds } from "@/lib/articles";
+
+export default function Footer({ lang }: { lang: Locale }) {
+  const t = getDictionary(lang);
+  const year = new Date().getFullYear();
+
+  return (
+    <footer className="border-t border-[#e3ddd2] bg-[#f3f0ea]">
+      <div className="container-page py-14">
+        <div className="grid gap-10 md:grid-cols-12">
+          <div className="md:col-span-5">
+            <div className="flex items-center gap-3">
+              <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-700 text-white font-display text-lg font-bold">
+                {lang === "ar" ? "ار" : "Ir"}
+              </span>
+              <div>
+                <p className="font-display text-2xl font-bold text-brand-900">{t.brand}</p>
+                <p className="text-sm text-[#6a7a76] mt-0.5">{t.tagline}</p>
+              </div>
+            </div>
+            <p className="mt-5 max-w-sm text-sm leading-7 text-[#5f6f6a]">
+              {t.footer.made}
+            </p>
+          </div>
+
+          <div className="md:col-span-3 md:col-start-8">
+            <p className="text-sm font-semibold text-brand-900 mb-4">{t.footer.explore}</p>
+            <ul className="space-y-3">
+              <li><Link href={`/${lang}`} className="text-sm text-[#5f6f6a] hover:text-brand-700 transition">{t.nav.home}</Link></li>
+              <li><Link href={`/${lang}#sections`} className="text-sm text-[#5f6f6a] hover:text-brand-700 transition">{t.nav.sections}</Link></li>
+              <li><Link href={`/${lang}/about`} className="text-sm text-[#5f6f6a] hover:text-brand-700 transition">{t.nav.about}</Link></li>
+              {categoryIds.map((id) => (
+                <li key={id}>
+                  <Link href={`/${lang}/section/${id}`} className="text-sm text-[#5f6f6a] hover:text-brand-700 transition">
+                    {t.categories[id]}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="md:col-span-2">
+            <p className="text-sm font-semibold text-brand-900 mb-4">{t.footer.legal}</p>
+            <ul className="space-y-3">
+              <li><Link href={`/${lang}/privacy`} className="text-sm text-[#5f6f6a] hover:text-brand-700 transition">{t.nav.privacy}</Link></li>
+              <li><Link href={`/${lang}/terms`} className="text-sm text-[#5f6f6a] hover:text-brand-700 transition">{t.nav.terms}</Link></li>
+            </ul>
+          </div>
+        </div>
+
+        <div className="mt-12 flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-[#ddd7cc] pt-6 text-xs text-[#7a8a86]">
+          <p>© {year} {t.brand}. {t.footer.rights}</p>
+          <p className="font-display text-brand-700/70 tracking-wide">{lang === "ar" ? "نحو حياة أرقى" : lang === "fr" ? "Vers une vie meilleure" : "Toward a better life"}</p>
+        </div>
+      </div>
+    </footer>
+  );
+}
+```
+
+---
+
+## FILE: src/components/ReadingTools.tsx
+
+```tsx
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Locale } from "@/lib/i18n";
+
+type Props = {
+  lang: Locale;
+  content: string; // markdown or plain text
+  labels: { listen: string; stop: string; progress: string };
+};
+
+function stripMarkdown(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]+`/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_~>#-]+/g, " ")
+    .replace(/\n+/g, ". ")
+    .replace(/\s+/g, " ")
+    .replace(/\.\s*\./g, ".")
+    .trim();
+}
+
+function splitIntoChunks(text: string): string[] {
+  // Split on sentence punctuation, keep chunks reasonably short for clearer pronunciation.
+  const parts = text
+    .split(/(?<=[\.!\?؟،؛\n])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const chunks: string[] = [];
+  let buf = "";
+  for (const s of parts) {
+    const next = (buf + " " + s).trim();
+    if (next.length > 260) {
+      if (buf) chunks.push(buf.trim());
+      if (s.length > 260) {
+        // split long segment by commas/spaces
+        let rest = s;
+        while (rest.length > 260) {
+          let cut = rest.lastIndexOf(" ", 260);
+          if (cut < 80) cut = 260;
+          chunks.push(rest.slice(0, cut).trim());
+          rest = rest.slice(cut).trim();
+        }
+        buf = rest;
+      } else {
+        buf = s;
+      }
+    } else {
+      buf = next;
+    }
+  }
+  if (buf) chunks.push(buf.trim());
+  return chunks.filter((c) => c.length > 0);
+}
+
+function scoreVoice(voice: SpeechSynthesisVoice, lang: Locale): number {
+  const name = (voice.name || "").toLowerCase();
+  const vlang = (voice.lang || "").toLowerCase();
+  const prefix = lang === "ar" ? "ar" : lang === "fr" ? "fr" : "en";
+  let score = 0;
+  if (vlang.startsWith(prefix)) score += 10;
+  else if (vlang.includes(prefix)) score += 5;
+  else return -1;
+
+  const good = ["natural", "neural", "online", "google", "microsoft", "apple", "siri"];
+  for (const g of good) if (name.includes(g)) score += 4;
+
+  if (lang === "ar") {
+    if (name.includes("naayf")) score += 8;
+    if (name.includes("hoda")) score += 8;
+    if (name.includes("zariyah")) score += 6;
+    if (name.includes("hamed")) score += 5;
+    if (name.includes("google")) score += 4;
+    if (name.includes("microsoft")) score += 4;
+  }
+  if (lang === "fr") {
+    if (name.includes("denise") || name.includes("henri") || name.includes("vivienne") || name.includes("eloise")) score += 5;
+  }
+  if (lang === "en") {
+    if (name.includes("jenny") || name.includes("aria") || name.includes("guy") || name.includes("sara") || name.includes("samantha")) score += 5;
+  }
+
+  if (voice.localService) score += 1;
+  if (name.includes("compact")) score -= 2;
+  return score;
+}
+
+export default function ReadingTools({ lang, content, labels }: Props) {
+  const [progress, setProgress] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
+  const [supported, setSupported] = useState(false);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceURI, setVoiceURI] = useState<string>("");
+  const [rate, setRate] = useState(lang === "ar" ? 0.9 : 0.95);
+  const chunksRef = useRef<string[]>([]);
+  const indexRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const stoppedRef = useRef(false);
+
+  const plainText = useMemo(() => stripMarkdown(content), [content]);
+
+  const ui = {
+    ar: { voice: "الصوت", speed: "السرعة", noVoice: "لا يوجد صوت عربي مثبت على هذا الجهاز. سيتم استخدام الصوت الافتراضي إن وجد.", tip: "لأفضل نطق عربي: ثبّت صوت Microsoft Arabic (Naayf/Hoda) من إعدادات اللغة في Windows ثم أعد تحميل الصفحة." },
+    fr: { voice: "Voix", speed: "Vitesse", noVoice: "Aucune voix française détectée sur cet appareil.", tip: "Pour une meilleure lecture, utilisez une voix naturelle installée sur votre appareil." },
+    en: { voice: "Voice", speed: "Speed", noVoice: "No matching English voice detected on this device.", tip: "For the best result, use a natural voice installed on your device." },
+  }[lang];
+
+  useEffect(() => {
+    setSupported(typeof window !== "undefined" && "speechSynthesis" in window);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const load = () => {
+      const all = window.speechSynthesis.getVoices() || [];
+      const prefix = lang === "ar" ? "ar" : lang === "fr" ? "fr" : "en";
+      const filtered = all
+        .filter((v) => (v.lang || "").toLowerCase().startsWith(prefix) || (v.lang || "").toLowerCase().includes(prefix))
+        .sort((a, b) => scoreVoice(b, lang) - scoreVoice(a, lang));
+      const list = filtered.length > 0 ? filtered : all;
+      setVoices(list);
+      const best = filtered[0] || list[0];
+      if (best) {
+        setVoiceURI((prev) => {
+          // keep previous if still valid
+          if (prev && list.some((v) => v.voiceURI === prev)) return prev;
+          return best.voiceURI;
+        });
+      }
+    };
+    load();
+    window.speechSynthesis.onvoiceschanged = load;
+    // some browsers need a delayed load
+    const t = window.setTimeout(load, 300);
+    return () => { window.speechSynthesis.onvoiceschanged = null; window.clearTimeout(t); };
+  }, [lang]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const doc = document.documentElement;
+      const scrollTop = doc.scrollTop || document.body.scrollTop;
+      const height = doc.scrollHeight - doc.clientHeight;
+      const p = height > 0 ? Math.min(100, Math.max(0, (scrollTop / height) * 100)) : 0;
+      setProgress(p);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const clearTimer = () => {
+    if (timerRef.current) { window.clearTimeout(timerRef.current); timerRef.current = null; }
+  };
+
+  const stopSpeaking = () => {
+    stoppedRef.current = true;
+    clearTimer();
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeaking(false);
+  };
+
+  useEffect(() => {
+    return () => { stopSpeaking(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selectedVoice = useMemo(() => voices.find((v) => v.voiceURI === voiceURI) || null, [voices, voiceURI]);
+  const hasMatchingVoice = useMemo(() => {
+    const prefix = lang === "ar" ? "ar" : lang === "fr" ? "fr" : "en";
+    return voices.some((v) => (v.lang || "").toLowerCase().startsWith(prefix));
+  }, [voices, lang]);
+
+  const speakFrom = (startIndex: number) => {
+    const chunks = chunksRef.current;
+    if (stoppedRef.current || startIndex >= chunks.length) {
+      setSpeaking(false);
+      return;
+    }
+    indexRef.current = startIndex;
+    const u = new SpeechSynthesisUtterance(chunks[startIndex]);
+    if (selectedVoice) {
+      u.voice = selectedVoice;
+      u.lang = selectedVoice.lang || (lang === "ar" ? "ar-SA" : lang === "fr" ? "fr-FR" : "en-US");
+    } else {
+      u.lang = lang === "ar" ? "ar-SA" : lang === "fr" ? "fr-FR" : "en-US";
+    }
+    u.rate = rate;
+    u.pitch = 1;
+    u.volume = 1;
+    u.onend = () => {
+      if (stoppedRef.current) return;
+      const next = indexRef.current + 1;
+      if (next < chunksRef.current.length) {
+        // small pause between chunks for clearer, less "buzzy" delivery
+        clearTimer();
+        timerRef.current = window.setTimeout(() => speakFrom(next), 180);
+      } else {
+        setSpeaking(false);
+      }
+    };
+    u.onerror = () => { if (!stoppedRef.current) setSpeaking(false); };
+    try {
+      window.speechSynthesis.speak(u);
+    } catch {
+      setSpeaking(false);
+    }
+  };
+
+  const startSpeaking = () => {
+    if (!supported) return;
+    stoppedRef.current = true;
+    clearTimer();
+    window.speechSynthesis.cancel();
+    chunksRef.current = splitIntoChunks(plainText);
+    indexRef.current = 0;
+    if (chunksRef.current.length === 0) return;
+    // Delay after cancel to avoid overlap/buzz on some browsers
+    timerRef.current = window.setTimeout(() => {
+      stoppedRef.current = false;
+      setSpeaking(true);
+      speakFrom(0);
+    }, 120);
+  };
+
+  const toggleSpeak = () => {
+    if (!supported) return;
+    if (speaking) {
+      stopSpeaking();
+      return;
+    }
+    startSpeaking();
+  };
+
+  return (
+    <>
+      <div className="reading-progress" style={{ width: `${progress}%` }} aria-hidden="true" />
+      <div className="sticky top-[73px] z-40 mb-8">
+        <div className="rounded-2xl border border-[#e7e2da] bg-white/95 backdrop-blur px-4 py-3 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <span className="text-xs font-medium text-[#6b7c77] whitespace-nowrap">{labels.progress}</span>
+              <div className="h-1.5 flex-1 max-w-[220px] rounded-full bg-[#ece8e1] overflow-hidden">
+                <div className="h-full rounded-full bg-brand-600 transition-all duration-150" style={{ width: `${progress}%` }} />
+              </div>
+              <span className="text-xs tabular-nums text-brand-700 font-medium w-10">{Math.round(progress)}%</span>
+            </div>
+
+            <button
+              onClick={toggleSpeak}
+              disabled={!supported}
+              className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition border ${
+                speaking
+                  ? "bg-brand-700 text-white border-brand-700 hover:bg-brand-800"
+                  : "bg-white text-brand-800 border-[#d8e2de] hover:bg-brand-50"
+              } ${!supported ? "opacity-50 cursor-not-allowed" : ""}`}
+              aria-pressed={speaking}
+              aria-label={speaking ? labels.stop : labels.listen}
+              title={!supported ? "Speech synthesis not supported in this browser" : ""}
+            >
+              {speaking ? (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="3.2" height="14" rx="1"/><rect x="14.8" y="5" width="3.2" height="14" rx="1"/></svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5L8 5.5Z"/></svg>
+              )}
+              <span>{speaking ? labels.stop : labels.listen}</span>
+            </button>
+          </div>
+
+          {supported && (
+            <div className="mt-3 pt-3 border-t border-[#efeae2] flex flex-wrap items-center gap-3 text-xs text-[#5f6f6a]">
+              <label className="flex items-center gap-2">
+                <span className="font-medium">{ui.voice}</span>
+                <select
+                  value={voiceURI}
+                  onChange={(e) => { setVoiceURI(e.target.value); if (speaking) { stopSpeaking(); } }}
+                  className="max-w-[260px] rounded-lg border border-[#ddd7cc] bg-white px-2 py-1.5 text-xs text-[#3f4f4b] outline-none focus:border-brand-400"
+                >
+                  {voices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name} ({v.lang}){v.localService ? "" : " • online"}
+                    </option>
+                  ))}
+                  {voices.length === 0 && <option value="">{ui.noVoice}</option>}
+                </select>
+              </label>
+              <label className="flex items-center gap-2">
+                <span className="font-medium">{ui.speed}</span>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.15}
+                  step={0.05}
+                  value={rate}
+                  onChange={(e) => { const v = Number(e.target.value); setRate(v); if (speaking) { stopSpeaking(); } }}
+                  className="w-28 accent-[#2f6f62]"
+                />
+                <span className="tabular-nums w-8">{rate.toFixed(2)}</span>
+              </label>
+            </div>
+          )}
+
+          {supported && !hasMatchingVoice && (
+            <p className="mt-2 text-[11px] leading-5 text-[#8a6a4f]">{ui.noVoice}</p>
+          )}
+          {supported && lang === "ar" && (
+            <p className="mt-2 text-[11px] leading-5 text-[#7a7a72]">{ui.tip}</p>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+```
+
+---
+
+## FILE: src/components/ShareTools.tsx
+
+```tsx
+"use client";
+
+import { useEffect, useState } from "react";
+
+type Props = {
+  title: string;
+  labels: { share: string; copy: string; copied: string; nativeShare: string };
+};
+
+const iconButton =
+  "inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#ddd7cc] bg-white text-[#556764] transition hover:border-brand-300 hover:text-brand-700";
+
+export default function ShareTools({ title, labels }: Props) {
+  const [url, setUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setUrl(window.location.href);
+  }, []);
+
+  const copyLink = async () => {
+    const current = window.location.href;
+    try {
+      await navigator.clipboard.writeText(current);
+    } catch {
+      const input = document.createElement("textarea");
+      input.value = current;
+      input.setAttribute("readonly", "");
+      input.style.position = "fixed";
+      input.style.opacity = "0";
+      document.body.appendChild(input);
+      input.select();
+      try {
+        document.execCommand("copy");
+      } catch {
+        // Clipboard permissions can be blocked; the link is still visible in the address bar.
+      }
+      document.body.removeChild(input);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const nativeShare = async () => {
+    if (typeof navigator !== "undefined" && "share" in navigator) {
+      try {
+        await navigator.share({ title, url: window.location.href });
+        return;
+      } catch {
+        // User cancelled or the browser rejected the share sheet; fall back to copy.
+      }
+    }
+    await copyLink();
+  };
+
+  const encodedUrl = encodeURIComponent(url);
+  const encodedTitle = encodeURIComponent(title);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4">
+      <p className="font-display text-lg font-bold text-brand-900">{labels.share}</p>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button type="button" onClick={nativeShare} className={iconButton} aria-label={labels.nativeShare} title={labels.nativeShare}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 16V4m0 0L8 8m4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button type="button" onClick={copyLink} className={iconButton} aria-label={labels.copy} title={labels.copy}>
+          {copied ? (
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="m5 12 4.5 4.5L19 7" stroke="#2f7d68" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : (
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M10 13a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 0 0-5.66-5.66L11.5 6.84M14 11a4 4 0 0 0-5.66 0L5.5 13.83a4 4 0 0 0 5.66 5.66l1.33-1.33" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+            </svg>
+          )}
+        </button>
+        <a
+          href={`https://twitter.com/intent/tweet?text=${encodedTitle}&url=${encodedUrl}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={iconButton}
+          aria-label="Share on X"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" /></svg>
+        </a>
+        <a
+          href={`https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={iconButton}
+          aria-label="Share on Facebook"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22 12a10 10 0 1 0-11.56 9.88v-6.99H7.9V12h2.54V9.8c0-2.5 1.49-3.89 3.77-3.89 1.09 0 2.24.2 2.24.2v2.46H15.2c-1.24 0-1.63.77-1.63 1.56V12h2.78l-.44 2.89h-2.34v6.99A10 10 0 0 0 22 12Z" /></svg>
+        </a>
+        <a
+          href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={iconButton}
+          aria-label="Share on LinkedIn"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.94 8.5A1.56 1.56 0 1 0 6.94 5.38a1.56 1.56 0 0 0 0 3.12ZM5.6 9.75h2.68v8.62H5.6V9.75ZM9.98 9.75h2.57v1.18h.04c.36-.68 1.24-1.4 2.55-1.4 2.73 0 3.23 1.8 3.23 4.13v4.71h-2.68v-4.18c0-1-.02-2.28-1.39-2.28-1.39 0-1.6 1.09-1.6 2.21v4.25H9.98V9.75Z" /></svg>
+        </a>
+      </div>
+      <span className="sr-only" aria-live="polite">{copied ? labels.copied : ""}</span>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/components/BackToTop.tsx
+
+```tsx
+"use client";
+
+import { useEffect, useState } from "react";
+
+export default function BackToTop({ label }: { label: string }) {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setVisible(window.scrollY > 600);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  if (!visible) return null;
+
+  return (
+    <button
+      type="button"
+      className="back-to-top"
+      aria-label={label}
+      title={label}
+      onClick={() => {
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+      }}
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 19V5m-6 6 6-6 6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+```
+
+---
+
+## FILE: src/components/AdSenseScript.tsx
+
+```tsx
+import Script from "next/script";
+
+export default function AdSenseScript() {
+  const client = process.env.NEXT_PUBLIC_ADSENSE_CLIENT; // e.g. ca-pub-XXXXXXXXXXXXXXXX
+  if (!client) return null;
+  return (
+    <Script
+      async
+      strategy="afterInteractive"
+      src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${client}`}
+      crossOrigin="anonymous"
+    />
+  );
+}
+```
+
+---
+
+## FILE: src/components/CookieNotice.tsx
+
+```tsx
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import type { Locale } from "@/lib/i18n";
+
+export default function CookieNotice({ lang }: { lang: Locale }) {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem("cookie_notice_dismissed")) setShow(true);
+    } catch {}
+  }, []);
+  if (!show) return null;
+
+  const text = {
+    ar: "نستخدم ملفات تعريف الارتباط لتحسين التجربة وقياس الأداء. بالمتابعة، أنت توافق على ذلك.",
+    fr: "Nous utilisons des cookies pour améliorer l'expérience et mesurer l'audience. En continuant, vous acceptez.",
+    en: "We use cookies to improve your experience and measure performance. By continuing, you agree.",
+  }[lang];
+  const ok = { ar: "حسنًا", fr: "D'accord", en: "OK" }[lang];
+  const more = { ar: "سياسة الخصوصية", fr: "Confidentialité", en: "Privacy Policy" }[lang];
+
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-[60] p-4">
+      <div className="mx-auto max-w-4xl rounded-2xl border border-[#dfe8e4] bg-white/95 backdrop-blur shadow-lg p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+        <p className="text-sm leading-7 text-[#4f605c] flex-1">{text} <Link href={`/${lang}/privacy`} className="text-brand-700 underline underline-offset-2">{more}</Link></p>
+        <button
+          onClick={() => { try { localStorage.setItem("cookie_notice_dismissed", "1"); } catch {} setShow(false); }}
+          className="rounded-full bg-brand-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-800 transition"
+        >
+          {ok}
+        </button>
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+## FILE: src/lib/i18n.ts
+
+```ts
+export const locales = ["ar", "fr", "en"] as const;
+export type Locale = (typeof locales)[number];
+
+export const localeNames: Record<Locale, string> = {
+  ar: "العربية",
+  fr: "Français",
+  en: "English",
+};
+
+export const dirForLocale = (locale: Locale) => (locale === "ar" ? "rtl" : "ltr");
+
+export type CategoryId = "curiosity" | "relationships" | "discipline" | "self-awareness";
+
+type Dict = {
+  brand: string;
+  tagline: string;
+  nav: { home: string; about: string; privacy: string; terms: string; sections: string };
+  hero: { eyebrow: string; title: string; subtitle: string; cta: string; secondary: string };
+  home: { latest: string; latestSub: string; readMore: string; minutes: string; topics: string; all: string };
+  article: { back: string; by: string; minutes: string; share: string; related: string; listen: string; stop: string; progress: string };
+  about: { title: string; body: string[] };
+  privacy: { title: string; updated: string; intro: string; sections: { h: string; p: string }[] };
+  terms: { title: string; updated: string; intro: string; sections: { h: string; p: string }[] };
+  footer: { rights: string; made: string; explore: string; legal: string };
+  notFound: { title: string; body: string; back: string };
+  langSwitch: string;
+  a11y: { skip: string; backToTop: string; copy: string; copied: string; nativeShare: string };
+  categories: Record<CategoryId, string>;
+  categoryDescriptions: Record<CategoryId, string>;
+};
+
+export const dictionaries: Record<Locale, Dict> = {
+  ar: {
+    brand: "ارتقاء",
+    tagline: "منصة تنمو بك كل يوم",
+    nav: { home: "الرئيسية", about: "من نحن", privacy: "الخصوصية", terms: "الشروط", sections: "الأقسام" },
+    hero: {
+      eyebrow: "رحلة نحو نسخة أفضل منك",
+      title: "ارتقِ بحياتك، فكرةً كل يوم",
+      subtitle:
+        "مقالات عميقة وعملية في تطوير الذات، الإنتاجية، والصحة النفسية — مكتوبة بعناية لتلهمك وتمنحك خطوات واضحة للتغيير.",
+      cta: "اكتشف المقالات",
+      secondary: "تعرّف علينا",
+    },
+    home: {
+      latest: "أحدث المقالات",
+      latestSub: "أفكار مختارة تساعدك على النمو خطوة بخطوة.",
+      readMore: "اقرأ المقال",
+      minutes: "دقائق قراءة",
+      topics: "محاور نهتم بها",
+      all: "الكل",
+    },
+    article: {
+      back: "العودة للمقالات",
+      by: "بقلم",
+      minutes: "دقائق قراءة",
+      share: "شارك المقال",
+      related: "مقالات قد تهمك",
+      listen: "استمع للمقال",
+      stop: "إيقاف القراءة",
+      progress: "تقدم القراءة",
+    },
+    about: {
+      title: "من نحن",
+      body: [
+        "ارتقاء منصة معرفية عربية وعالمية تهدف إلى تمكين الإنسان من بناء حياة أكثر وعيًا وتوازنًا. نؤمن أن التغيير الحقيقي يبدأ بفكرة صغيرة، ثم عادة يومية، ثم أثر يمتد.",
+        "نقدّم محتوى عمليًا وعميقًا في مجالات تطوير الذات، تنظيم الوقت، الصحة النفسية، وبناء العادات. كل مقال يُكتب بعناية ليجمع بين الإلهام والخطوات الواضحة القابلة للتطبيق.",
+        "رؤيتنا أن تكون ارتقاء الرفيق اليومي لكل من يسعى للنمو — بلغة قريبة، ومحتوى موثوق، وتجربة قراءة مريحة.",
+      ],
+    },
+    privacy: {
+      title: "سياسة الخصوصية",
+      updated: "آخر تحديث: 16 ديسمبر 2026",
+      intro:
+        "نحترم خصوصيتك ونلتزم بحماية بياناتك. توضح هذه السياسة كيفية جمع المعلومات واستخدامها عند تصفحك لمنصة ارتقاء.",
+      sections: [
+        { h: "المعلومات التي نجمعها", p: "قد نجمع معلومات غير شخصية تلقائيًا مثل نوع المتصفح، الصفحات التي تزورها، ومدة التصفح لتحسين تجربة المستخدم. لا نجمع معلومات شخصية إلا إذا قدمتها طوعًا (مثل التواصل معنا)." },
+        { h: "ملفات تعريف الارتباط", p: "نستخدم ملفات تعريف الارتباط (Cookies) لتحسين الأداء وتذكر تفضيلاتك مثل اللغة المختارة. يمكنك تعطيلها من إعدادات المتصفح." },
+        { h: "كيف نستخدم المعلومات", p: "نستخدم المعلومات لتحسين المحتوى، قياس أداء الموقع، وتقديم تجربة قراءة أفضل. لا نبيع بياناتك لأي طرف ثالث." },
+        { h: "روابط خارجية", p: "قد تحتوي مقالاتنا على روابط لمواقع خارجية. لسنا مسؤولين عن سياسات الخصوصية الخاصة بتلك المواقع." },
+        { h: "تواصَل معنا", p: "لأي استفسار حول الخصوصية، يمكنك التواصل معنا عبر صفحة \"من نحن\"." },
+      ],
+    },
+    terms: {
+      title: "شروط الاستخدام",
+      updated: "آخر تحديث: 16 ديسمبر 2026",
+      intro:
+        "باستخدامك لمنصة ارتقاء، فإنك توافق على الشروط التالية. يرجى قراءتها بعناية.",
+      sections: [
+        { h: "استخدام المحتوى", p: "المحتوى المنشور لأغراض معرفية وإلهامية فقط. يُسمح بالمشاركة مع ذكر المصدر، ويُمنع النسخ الكامل أو الاستخدام التجاري دون إذن." },
+        { h: "إخلاء المسؤولية", p: "نسعى لدقة المعلومات، لكن المحتوى لا يُعد استشارة طبية أو نفسية أو مهنية متخصصة. القرارات المبنية عليه مسؤولية القارئ." },
+        { h: "سلوك المستخدم", p: "يلتزم المستخدم باستخدام الموقع بشكل قانوني واحترام حقوق الآخرين وعدم محاولة الإضرار بالموقع أو تعطيله." },
+        { h: "التعديلات", p: "نحتفظ بالحق في تعديل هذه الشروط أو المحتوى في أي وقت. استمرارك في استخدام الموقع يعني قبولك للتعديلات." },
+        { h: "الملكية الفكرية", p: "جميع النصوص والتصاميم والعلامة الخاصة بـ\"ارتقاء\" محفوظة الحقوق ما لم يُذكر خلاف ذلك." },
+      ],
+    },
+    footer: {
+      rights: "جميع الحقوق محفوظة.",
+      made: "صُمّم بعناية لينمو معك.",
+      explore: "استكشف",
+      legal: "روابط قانونية",
+    },
+    notFound: { title: "الصفحة غير موجودة", body: "عذرًا، لم نجد ما تبحث عنه.", back: "العودة للرئيسية" },
+    langSwitch: "اللغة",
+    a11y: { skip: "تخطَّ إلى المحتوى", backToTop: "العودة للأعلى", copy: "نسخ الرابط", copied: "تم نسخ الرابط", nativeShare: "مشاركة" },
+    categories: {
+      curiosity: "الفضول وكسر المألوف",
+      relationships: "العلاقات والذكاء الاجتماعي",
+      discipline: "الانضباط وبناء العادات",
+      "self-awareness": "التحليل العميق والوعي الذاتي",
+    },
+    categoryDescriptions: {
+      curiosity: "أسئلة تفتح العين وتكسر التفكير المعتاد.",
+      relationships: "فهم الناس وحدودك دون قسوة ولا سذاجة.",
+      discipline: "أنظمة وعادات تبنيك بهدوء كل يوم.",
+      "self-awareness": "رحلة أعمق لفهم نفسك ومشاعرك وقراراتك.",
+    },
+  },
+  fr: {
+    brand: "Irtiqaa",
+    tagline: "Une plateforme qui vous fait grandir chaque jour",
+    nav: { home: "Accueil", about: "À propos", privacy: "Confidentialité", terms: "Conditions", sections: "Rubriques" },
+    hero: {
+      eyebrow: "Un voyage vers une meilleure version de vous",
+      title: "Élevez votre vie, une idée à la fois",
+      subtitle:
+        "Des articles profonds et pratiques sur le développement personnel, la productivité et le bien-être mental — rédigés avec soin pour vous inspirer et vous guider.",
+      cta: "Découvrir les articles",
+      secondary: "En savoir plus",
+    },
+    home: {
+      latest: "Derniers articles",
+      latestSub: "Des idées choisies pour vous aider à grandir pas à pas.",
+      readMore: "Lire l'article",
+      minutes: "min de lecture",
+      topics: "Nos thématiques",
+      all: "Tout",
+    },
+    article: {
+      back: "Retour aux articles",
+      by: "Par",
+      minutes: "min de lecture",
+      share: "Partager",
+      related: "Articles similaires",
+      listen: "Écouter l'article",
+      stop: "Arrêter la lecture",
+      progress: "Progression",
+    },
+    about: {
+      title: "À propos",
+      body: [
+        "Irtiqaa est une plateforme de savoir qui vise à aider chacun à construire une vie plus consciente et équilibrée. Nous croyons que le vrai changement commence par une petite idée, puis une habitude quotidienne, puis un impact durable.",
+        "Nous proposons un contenu pratique et profond sur le développement personnel, la gestion du temps, la santé mentale et la création d'habitudes. Chaque article est rédigé avec soin pour allier inspiration et étapes concrètes.",
+        "Notre vision : être le compagnon quotidien de celles et ceux qui veulent grandir — avec une langue accessible, un contenu fiable et une expérience de lecture agréable.",
+      ],
+    },
+    privacy: {
+      title: "Politique de confidentialité",
+      updated: "Dernière mise à jour : 16 décembre 2026",
+      intro:
+        "Nous respectons votre vie privée et nous engageons à protéger vos données. Cette politique explique comment les informations sont collectées et utilisées sur Irtiqaa.",
+      sections: [
+        { h: "Informations collectées", p: "Nous pouvons collecter automatiquement des informations non personnelles (type de navigateur, pages visitées, durée de navigation) pour améliorer l'expérience. Aucune donnée personnelle n'est collectée sans votre consentement." },
+        { h: "Cookies", p: "Nous utilisons des cookies pour améliorer les performances et mémoriser vos préférences (comme la langue). Vous pouvez les désactiver dans les paramètres de votre navigateur." },
+        { h: "Utilisation des informations", p: "Les informations servent à améliorer le contenu et les performances du site. Nous ne vendons jamais vos données à des tiers." },
+        { h: "Liens externes", p: "Nos articles peuvent contenir des liens vers des sites externes. Nous ne sommes pas responsables de leurs politiques de confidentialité." },
+        { h: "Contact", p: "Pour toute question relative à la confidentialité, contactez-nous via la page « À propos »." },
+      ],
+    },
+    terms: {
+      title: "Conditions d'utilisation",
+      updated: "Dernière mise à jour : 16 décembre 2026",
+      intro:
+        "En utilisant Irtiqaa, vous acceptez les conditions suivantes. Veuillez les lire attentivement.",
+      sections: [
+        { h: "Utilisation du contenu", p: "Le contenu est fourni à titre informatif et inspirant. Le partage est autorisé avec mention de la source. La reproduction complète ou l'usage commercial sans autorisation est interdit." },
+        { h: "Avertissement", p: "Nous visons l'exactitude, mais le contenu ne constitue pas un avis médical, psychologique ou professionnel. Les décisions prises restent la responsabilité du lecteur." },
+        { h: "Comportement de l'utilisateur", p: "L'utilisateur s'engage à utiliser le site légalement, à respecter les droits d'autrui et à ne pas nuire au fonctionnement du site." },
+        { h: "Modifications", p: "Nous nous réservons le droit de modifier ces conditions à tout moment. L'utilisation continue du site vaut acceptation." },
+        { h: "Propriété intellectuelle", p: "Les textes, designs et la marque « Irtiqaa » sont protégés, sauf mention contraire." },
+      ],
+    },
+    footer: {
+      rights: "Tous droits réservés.",
+      made: "Conçu avec soin pour grandir avec vous.",
+      explore: "Explorer",
+      legal: "Légal",
+    },
+    notFound: { title: "Page introuvable", body: "Désolé, nous n'avons pas trouvé cette page.", back: "Retour à l'accueil" },
+    langSwitch: "Langue",
+    a11y: { skip: "Aller au contenu", backToTop: "Retour en haut", copy: "Copier le lien", copied: "Lien copié", nativeShare: "Partager" },
+    categories: {
+      curiosity: "Curiosité & casser les habitudes",
+      relationships: "Relations & intelligence sociale",
+      discipline: "Discipline & habitudes",
+      "self-awareness": "Analyse profonde & conscience de soi",
+    },
+    categoryDescriptions: {
+      curiosity: "Des idées qui bousculent les évidences.",
+      relationships: "Comprendre les autres et poser ses limites.",
+      discipline: "Des systèmes simples pour avancer chaque jour.",
+      "self-awareness": "Mieux se comprendre pour mieux décider.",
+    },
+  },
+  en: {
+    brand: "Irtiqaa",
+    tagline: "A platform that helps you grow every day",
+    nav: { home: "Home", about: "About", privacy: "Privacy", terms: "Terms", sections: "Sections" },
+    hero: {
+      eyebrow: "A journey toward a better you",
+      title: "Elevate your life, one idea at a time",
+      subtitle:
+        "Deep, practical articles on self-growth, productivity, and mental well-being — crafted to inspire you and give you clear steps forward.",
+      cta: "Explore articles",
+      secondary: "About us",
+    },
+    home: {
+      latest: "Latest articles",
+      latestSub: "Handpicked ideas to help you grow, step by step.",
+      readMore: "Read article",
+      minutes: "min read",
+      topics: "What we focus on",
+      all: "All",
+    },
+    article: {
+      back: "Back to articles",
+      by: "By",
+      minutes: "min read",
+      share: "Share",
+      related: "You may also like",
+      listen: "Listen to article",
+      stop: "Stop listening",
+      progress: "Reading progress",
+    },
+    about: {
+      title: "About us",
+      body: [
+        "Irtiqaa is a knowledge platform built to help people live with more clarity and balance. We believe real change starts with a small idea, then a daily habit, then a lasting impact.",
+        "We publish practical, in-depth content on self-development, time management, mental well-being, and habit building. Every article is crafted to blend inspiration with clear, actionable steps.",
+        "Our vision is to be a daily companion for anyone seeking growth — with accessible language, trustworthy content, and a calm reading experience.",
+      ],
+    },
+    privacy: {
+      title: "Privacy Policy",
+      updated: "Last updated: December 16, 2026",
+      intro:
+        "We respect your privacy and are committed to protecting your data. This policy explains how information is collected and used on Irtiqaa.",
+      sections: [
+        { h: "Information we collect", p: "We may automatically collect non-personal information such as browser type, pages visited, and browsing time to improve the experience. We do not collect personal information unless you provide it voluntarily (e.g., contacting us)." },
+        { h: "Cookies", p: "We use cookies to improve performance and remember preferences like your chosen language. You can disable them in your browser settings." },
+        { h: "How we use information", p: "We use information to improve content, measure site performance, and provide a better reading experience. We never sell your data to third parties." },
+        { h: "External links", p: "Our articles may contain links to external sites. We are not responsible for their privacy practices." },
+        { h: "Contact", p: "For any privacy-related questions, reach out via the About page." },
+      ],
+    },
+    terms: {
+      title: "Terms of Use",
+      updated: "Last updated: December 16, 2026",
+      intro:
+        "By using Irtiqaa, you agree to the following terms. Please read them carefully.",
+      sections: [
+        { h: "Use of content", p: "Content is provided for informational and inspirational purposes. Sharing is allowed with attribution. Full reproduction or commercial use without permission is prohibited." },
+        { h: "Disclaimer", p: "We aim for accuracy, but content is not medical, psychological, or professional advice. Decisions based on it are the reader's responsibility." },
+        { h: "User conduct", p: "Users agree to use the site lawfully, respect others' rights, and not attempt to harm or disrupt the site." },
+        { h: "Changes", p: "We may update these terms at any time. Continued use of the site means you accept the changes." },
+        { h: "Intellectual property", p: "All texts, designs, and the Irtiqaa brand are protected unless stated otherwise." },
+      ],
+    },
+    footer: {
+      rights: "All rights reserved.",
+      made: "Crafted with care to grow with you.",
+      explore: "Explore",
+      legal: "Legal",
+    },
+    notFound: { title: "Page not found", body: "Sorry, we couldn't find that page.", back: "Back to home" },
+    langSwitch: "Language",
+    a11y: { skip: "Skip to content", backToTop: "Back to top", copy: "Copy link", copied: "Link copied", nativeShare: "Share" },
+    categories: {
+      curiosity: "Curiosity & Breaking Patterns",
+      relationships: "Relationships & Social Intelligence",
+      discipline: "Discipline & Habits",
+      "self-awareness": "Deep Insight & Self-Awareness",
+    },
+    categoryDescriptions: {
+      curiosity: "Ideas that challenge the usual way of thinking.",
+      relationships: "Understand people and set boundaries wisely.",
+      discipline: "Simple systems that build you every day.",
+      "self-awareness": "A deeper look at your mind, feelings, and choices.",
+    },
+  },
+};
+
+export function getDictionary(locale: string): Dict {
+  if (locales.includes(locale as Locale)) return dictionaries[locale as Locale];
+  return dictionaries.ar;
+}
+
+export function isLocale(value: string): value is Locale {
+  return locales.includes(value as Locale);
+}
+```
+
+---
+
+## FILE: src/lib/articles.ts
+
+```ts
+import fs from "fs";
+import path from "path";
+import type { Locale } from "./i18n";
+
+export type Article = {
+  slug: string;
+  title: string;
+  excerpt: string;
+  content: string; // markdown
+  date: string; // ISO
+  author: string;
+  cover: string;
+  tags: string[];
+  category?: string;
+  readingTime: number;
+};
+
+const CONTENT_DIR = path.join(process.cwd(), "content", "articles");
+
+export function getArticles(locale: Locale): Article[] {
+  const dir = path.join(CONTENT_DIR, locale);
+  if (!fs.existsSync(dir)) return [];
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+  const articles = files.map((file) => {
+    const raw = fs.readFileSync(path.join(dir, file), "utf-8");
+    return JSON.parse(raw) as Article;
+  });
+  return articles.sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
+export function getArticle(locale: Locale, slug: string): Article | null {
+  const file = path.join(CONTENT_DIR, locale, `${slug}.json`);
+  if (!fs.existsSync(file)) return null;
+  const raw = fs.readFileSync(file, "utf-8");
+  return JSON.parse(raw) as Article;
+}
+
+export function getRelatedArticles(locale: Locale, slug: string, limit = 3): Article[] {
+  const all = getArticles(locale);
+  const current = all.find((a) => a.slug === slug);
+  if (!current) return all.slice(0, limit);
+  const scored = all
+    .filter((a) => a.slug !== slug)
+    .map((a) => {
+      const overlap = a.tags.filter((t) => current.tags.includes(t)).length;
+      return { a, score: overlap };
+    })
+    .sort((x, y) => y.score - x.score || (x.a.date < y.a.date ? 1 : -1));
+  return scored.slice(0, limit).map((s) => s.a);
+}
+
+export function getAllSlugs(): { lang: Locale; slug: string }[] {
+  const locales: Locale[] = ["ar", "fr", "en"];
+  const out: { lang: Locale; slug: string }[] = [];
+  for (const lang of locales) {
+    const dir = path.join(CONTENT_DIR, lang);
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+      out.push({ lang, slug: f.replace(/\.json$/, "") });
+    }
+  }
+  return out;
+}
+
+export const categoryIds = ["curiosity", "relationships", "discipline", "self-awareness"] as const;
+export type CategoryId = (typeof categoryIds)[number];
+
+export function getArticlesByCategory(locale: Locale, category: string): Article[] {
+  return getArticles(locale).filter((a) => a.category === category);
+}
+
+export function formatDate(date: string, locale: Locale): string {
+  const d = new Date(date);
+  const map: Record<Locale, string> = { ar: "ar-EG", fr: "fr-FR", en: "en-US" };
+  return d.toLocaleDateString(map[locale], { year: "numeric", month: "long", day: "numeric" });
+}
+```
+
+---
+
+## FILE: src/lib/sanitize.ts
+
+```ts
+import sanitizeHtml from "sanitize-html";
+
+/**
+ * Article content is authored locally, but it is still rendered as HTML.
+ * Whitelist only semantic article elements and strip every attribute that
+ * could carry scripts, styles, tracking handlers, or layout injection.
+ */
+export function sanitizeArticleHtml(html: string): string {
+  return sanitizeHtml(html, {
+    allowedTags: [
+      "h2",
+      "h3",
+      "h4",
+      "p",
+      "br",
+      "hr",
+      "strong",
+      "b",
+      "em",
+      "i",
+      "ul",
+      "ol",
+      "li",
+      "blockquote",
+      "code",
+      "pre",
+      "a",
+    ],
+    allowedAttributes: {
+      a: ["href", "title", "target", "rel"],
+    },
+    allowedSchemes: ["http", "https", "mailto"],
+    allowedSchemesAppliedToAttributes: ["href"],
+    disallowedTagsMode: "discard",
+    nonTextTags: ["script", "style", "textarea", "option"],
+    transformTags: {
+      a: sanitizeHtml.simpleTransform("a", {
+        target: "_blank",
+        rel: "noopener noreferrer nofollow",
+      }),
+    },
+  });
+}
+```
+
+---
+
+## FILE: src/lib/site.ts
+
+```ts
+const stripTrailingSlash = (value: string) => value.replace(/\/+$/, "");
+
+/**
+ * Canonical site origin.
+ * Priority: explicit NEXT_PUBLIC_SITE_URL > Vercel preview/production URL > brand domain.
+ */
+export function getSiteUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL;
+  if (configured) return stripTrailingSlash(configured.trim());
+
+  const vercel = process.env.VERCEL_URL;
+  if (vercel) {
+    const clean = stripTrailingSlash(vercel.trim());
+    return clean.startsWith("http://") || clean.startsWith("https://") ? clean : `https://${clean}`;
+  }
+
+  // When building for GitHub Pages, prefer the repository Pages URL.
+  if (process.env.GITHUB_PAGES === "true") {
+    const repo = process.env.GITHUB_REPOSITORY; // owner/repo
+    const owner = process.env.GITHUB_REPOSITORY_OWNER;
+    if (repo && owner) {
+      const repoName = repo.split("/")[1] || "";
+      if (repoName) return `https://${owner}.github.io/${repoName}`;
+    }
+    return "https://nadian8n-lgtm.github.io/irtiqaa-platform";
+  }
+
+  return "https://irtiqaa.com";
+}
+```
+
+---
+
+## FILE: scripts/generate-articles.js
+
+```js
+/**
+ * Irtiqaa - Free AI Article Generator
+ * - Generates long, high-quality self-development articles in AR/FR/EN
+ * - Uses Pollinations free text API (no secret key required)
+ * - Falls back to a rich, topic-specific long-form template when API is unavailable
+ */
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = process.cwd();
+const CONTENT_DIR = path.join(ROOT, "content", "articles");
+const LANGS = ["ar", "fr", "en"];
+const ARTICLES_PER_RUN = Number(process.env.ARTICLES_PER_RUN || 3);
+const TARGET_TOTAL = Number(process.env.TARGET_TOTAL || 22);
+
+const TOPIC_BANK = [
+  { id:"smart-people-fail", category:"curiosity",
+    ar:"لماذا يفشل الأذكياء بينما ينجح الأشخاص الأقل ذكاءً؟",
+    fr:"Pourquoi les personnes intelligentes échouent alors que d'autres réussissent mieux",
+    en:"Why Smart People Fail While Less Intelligent People Succeed",
+    hook:{ar:"قد يكون ذكاؤك العالي هو سبب فشلك؛ فالتحليل المفرط للمخاطر يجعلك لا تتحرك أبداً.",fr:"Votre intelligence peut devenir un frein : à force d'analyser les risques, vous n'agissez plus.",en:"Your high intelligence can become a curse: overanalyzing risks can stop you from taking real action."},
+    tags:{ar:["الذكاء","النجاح"],fr:["Intelligence","Réussite"],en:["Intelligence","Success"]} },
+  { id:"hidden-signs-healing", category:"curiosity",
+    ar:"3 علامات خفية تدل على أنك تشفى عاطفياً دون أن تلاحظ",
+    fr:"3 signes discrets que vous guérissez émotionnellement sans le remarquer",
+    en:"3 Hidden Signs You're Healing Emotionally Without Realizing It",
+    hook:{ar:"الشفاء العاطفي لا يبدو دائماً كسعادة صاخبة؛ أحياناً يبدأ بملل هادئ وقدرة على النوم بعمق.",fr:"La guérison émotionnelle ne ressemble pas toujours au bonheur. Elle commence parfois par un calme étrange.",en:"Emotional healing doesn't always look like happiness. Sometimes it starts with a quiet calm and better sleep."},
+    tags:{ar:["الشفاء العاطفي","وعي الذات"],fr:["Guérison émotionnelle","Conscience de soi"],en:["Emotional healing","Self-awareness"]} },
+  { id:"five-minute-rule", category:"curiosity",
+    ar:"قاعدة الدقائق الخمس التي ستنهي التسويف في حياتك للأبد",
+    fr:"La règle des 5 minutes qui peut mettre fin à la procrastination pour de bon",
+    en:"The 5-Minute Rule That Can End Procrastination for Good",
+    hook:{ar:"المشكلة ليست في الكسل، بل في الطريقة التي يخدعك بها عقلك قبل أن تبدأ مهمة صعبة.",fr:"Le problème n'est pas la paresse, mais la manière dont votre cerveau vous piège avant de commencer.",en:"The problem isn't laziness. It's the way your brain tricks you before you start a hard task."},
+    tags:{ar:["التسويف","الإنتاجية"],fr:["Procrastination","Productivité"],en:["Procrastination","Productivity"]} },
+  { id:"calm-after-thirty", category:"curiosity",
+    ar:"ما لا يخبرك به أحد عن الهدوء النفسي بعد سن الثلاثين",
+    fr:"Ce qu'on ne vous dit pas sur la paix intérieure après 30 ans",
+    en:"What No One Tells You About Inner Peace After 30",
+    hook:{ar:"الوصول إلى الهدوء النفسي قد يكلفك نصف دائرة أصدقائك، وهذا ثمن طبيعي للنضج.",fr:"Atteindre la paix intérieure peut vous coûter la moitié de votre cercle social. C'est le prix normal de la maturité.",en:"Reaching inner peace may cost you half your social circle. That's a normal price of maturity."},
+    tags:{ar:["النضج","الهدوء النفسي"],fr:["Maturité","Paix intérieure"],en:["Maturity","Inner peace"]} },
+  { id:"tired-without-effort", category:"curiosity",
+    ar:"لماذا تشعر بالتعب والإرهاق رغم أنك لم تبذل أي مجهود بدني؟",
+    fr:"Pourquoi vous vous sentez épuisé sans avoir fait d'effort physique",
+    en:"Why You Feel Exhausted Even When You Do No Physical Work",
+    hook:{ar:"هناك معركة صامتة تدور داخل رأسك طوال اليوم وتستهلك معظم طاقتك قبل أن تبدأ يومك فعلاً.",fr:"Une bataille silencieuse se déroule dans votre tête et consomme votre énergie avant même de commencer la journée.",en:"A silent battle runs inside your mind and drains most of your energy before your day even begins."},
+    tags:{ar:["التعب","الصحة النفسية"],fr:["Énergie","Santé mentale"],en:["Energy","Mental health"]} },
+  { id:"spot-manipulator", category:"relationships",
+    ar:"كيف تكتشف الشخص المتلاعب من أول 3 جمل في الحديث؟",
+    fr:"Comment repérer une personne manipulatrice dès ses 3 premières phrases",
+    en:"How to Spot a Manipulative Person From Their First 3 Sentences",
+    hook:{ar:"المتلاعب المحترف لا يكذب دائماً؛ هو يجعلك تشك في ذاكرتك وتعتذر عن أخطائه.",fr:"Un manipulateur habile ne ment pas toujours. Il vous fait douter de votre mémoire et vous excusez ses fautes.",en:"A skilled manipulator doesn't always lie. They make you doubt your memory and apologize for their mistakes."},
+    tags:{ar:["العلاقات","الذكاء الاجتماعي"],fr:["Relations","Intelligence sociale"],en:["Relationships","Social intelligence"]} },
+  { id:"silent-reply", category:"relationships",
+    ar:"فن الرد الصامت: كيف تربح أي نقاش دون أن ترفع صوتك؟",
+    fr:"L'art de la réponse calme : comment gagner une discussion sans élever la voix",
+    en:"The Art of the Silent Reply: How to Win Any Argument Without Raising Your Voice",
+    hook:{ar:"اللحظة التي ترفع فيها صوتك لإثبات وجهة نظرك، تكون غالباً قد خسرت النقاش واحترام الطرف الآخر.",fr:"Au moment où vous élevez la voix pour avoir raison, vous perdez souvent le débat et le respect.",en:"The moment you raise your voice to prove your point, you often lose both the argument and respect."},
+    tags:{ar:["التواصل","الذكاء الاجتماعي"],fr:["Communication","Intelligence sociale"],en:["Communication","Social intelligence"]} },
+  { id:"stop-justifying", category:"relationships",
+    ar:"5 أشياء توقف عن تقديم الأعذار والبرر للناس بشأنها فوراً",
+    fr:"5 choses que vous devez arrêter de justifier aux autres immédiatement",
+    en:"5 Things You Should Stop Justifying to People Immediately",
+    hook:{ar:"كثرة التبرير ليست دليلاً على لطفك، بل إشارة للآخرين بأن قراراتك قابلة للتفاوض.",fr:"Trop vous justifier n'est pas une preuve de gentillesse. C'est un signal que vos décisions sont négociables.",en:"Over-explaining isn't kindness. It's a signal that your decisions are negotiable."},
+    tags:{ar:["الحدود الشخصية","الثقة بالنفس"],fr:["Limites personnelles","Confiance en soi"],en:["Boundaries","Self-confidence"]} },
+  { id:"real-love-vs-attention", category:"relationships",
+    ar:"الفرق بين من يحبك بصدق ومن يحب الاهتمام الذي تعطيه له فقط",
+    fr:"La différence entre quelqu'un qui vous aime vraiment et quelqu'un qui aime votre attention",
+    en:"The Difference Between Someone Who Truly Loves You and Someone Who Loves Your Attention",
+    hook:{ar:"راقب تصرفه عندما تتوقف عن العطاء؛ عندها تظهر الحقيقة التي كنت تتجاهلها.",fr:"Observez sa réaction quand vous arrêtez de donner. La vérité apparaît souvent à ce moment-là.",en:"Watch how they react when you stop giving. That's when the truth you ignored starts to show."},
+    tags:{ar:["العلاقات","وعي الذات"],fr:["Relations","Conscience de soi"],en:["Relationships","Self-awareness"]} },
+  { id:"firm-boundaries", category:"relationships",
+    ar:"كيف تضع حدوداً صارمة في علاقاتك دون أن تبدو قاسياً أو أنانياً؟",
+    fr:"Comment poser des limites fermes sans paraître dur ou égoïste",
+    en:"How to Set Firm Boundaries Without Looking Cold or Selfish",
+    hook:{ar:"الناس لا يحترمون من يكون متاحاً دائماً، بل من يعرف كيف يقول \"لا\" بهدوء.",fr:"Les gens ne respectent pas celui qui est toujours disponible, mais celui qui sait dire non calmement.",en:"People don't respect the one who's always available. They respect the one who can calmly say no."},
+    tags:{ar:["الحدود الشخصية","العلاقات"],fr:["Limites","Relations"],en:["Boundaries","Relationships"]} },
+  { id:"rewire-hard-work", category:"discipline",
+    ar:"كيف تعيد برمجة عقلك ليحب العمل الصعب في 7 أيام فقط؟",
+    fr:"Comment reprogrammer votre cerveau pour aimer l'effort en 7 jours",
+    en:"How to Rewire Your Brain to Enjoy Hard Work in Just 7 Days",
+    hook:{ar:"عقلك مصمم ليهرب من التعب، لكن يمكنك تدريبه خطوة بخطوة ليحب التقدم.",fr:"Votre cerveau est programmé pour éviter l'inconfort. Mais vous pouvez l'entraîner à aimer le progrès.",en:"Your brain is wired to avoid discomfort. But you can train it to crave progress."},
+    tags:{ar:["الانضباط","العادات"],fr:["Discipline","Habitudes"],en:["Discipline","Habits"]} },
+  { id:"cheap-dopamine", category:"discipline",
+    ar:"التخلص من الدوبامين الرخيص: خطة لاستعادة تركيزك وقوتك العقلية",
+    fr:"Se libérer de la dopamine facile : un plan pour retrouver sa concentration",
+    en:"Break Free From Cheap Dopamine: A Practical Plan to Reclaim Your Focus",
+    hook:{ar:"إذا لم تستطع قراءة صفحة واحدة دون لمس هاتفك، فهناك خلل في نظام المكافأة في دماغك.",fr:"Si vous ne pouvez pas lire une page sans toucher votre téléphone, votre système de récompense est déréglé.",en:"If you can't read one page without checking your phone, your reward system has been hijacked."},
+    tags:{ar:["الدوبامين","التركيز"],fr:["Dopamine","Concentration"],en:["Dopamine","Focus"]} },
+  { id:"do-more-in-week", category:"discipline",
+    ar:"السر وراء الأشخاص الذين ينجزون في أسبوع ما ينجزه غيرهم في عام",
+    fr:"Le secret des personnes qui accomplissent en une semaine ce que d'autres font en un an",
+    en:"The Secret Behind People Who Achieve in a Week What Others Do in a Year",
+    hook:{ar:"السر ليس في العمل ساعات أطول، بل في القدرة القاسية على قول \"لا\" لكل ما لا يهم.",fr:"Ce n'est pas une question d'heures travaillées, mais de la capacité à dire non à l'inutile.",en:"It's not about working more hours. It's the ruthless ability to say no to what doesn't matter."},
+    tags:{ar:["الإنتاجية","الأولويات"],fr:["Productivité","Priorités"],en:["Productivity","Priorities"]} },
+  { id:"morning-habits-success", category:"discipline",
+    ar:"عادات صباحية بسيطة تفصل بين الناجحين والعاديين",
+    fr:"Des habitudes matinales simples qui font la différence",
+    en:"Simple Morning Habits That Separate Successful People From Average Ones",
+    hook:{ar:"أول 20 دقيقة بعد الاستيقاظ تشكل مزاج يومك بالكامل، ومعظم الناس يضيعونها على الهاتف.",fr:"Les 20 premières minutes après le réveil façonnent votre journée. La plupart les gaspillent sur un écran.",en:"The first 20 minutes after you wake up shape your whole day. Most people waste them on a screen."},
+    tags:{ar:["روتين الصباح","النجاح"],fr:["Routine matinale","Réussite"],en:["Morning routine","Success"]} },
+  { id:"unshakable-confidence", category:"discipline",
+    ar:"كيف تبني ثقة بالنفس لا تهتز حتى لو بدأت من الصفر؟",
+    fr:"Comment bâtir une confiance en soi inébranlable même en partant de zéro",
+    en:"How to Build Unshakable Self-Confidence Even If You're Starting From Zero",
+    hook:{ar:"الثقة بالنفس ليست شعوراً تنتظره، بل نتيجة وعود صغيرة تفي بها لنفسك كل يوم.",fr:"La confiance en soi n'est pas un sentiment qu'on attend. C'est le résultat de petites promesses tenues.",en:"Self-confidence isn't a feeling you wait for. It's the result of small promises you keep to yourself."},
+    tags:{ar:["الثقة بالنفس","الانضباط"],fr:["Confiance en soi","Discipline"],en:["Self-confidence","Discipline"]} },
+  { id:"childhood-wounds", category:"self-awareness",
+    ar:"سيكولوجية الجروح الصامتة: كيف يؤثر طفولتك على قراراتك اليوم؟",
+    fr:"Psychologie des blessures silencieuses : comment l'enfance influence vos choix aujourd'hui",
+    en:"The Psychology of Silent Wounds: How Your Childhood Shapes Your Decisions Today",
+    hook:{ar:"أنت لا تختار دائماً شريكك أو عملك بعقل ناضج؛ أحياناً تختارهم جروح قديمة لم تلتئم بعد.",fr:"Vous ne choisissez pas toujours votre vie avec raison. Parfois, ce sont des blessures d'enfance non guéries qui choisissent pour vous.",en:"You don't always choose your partner or career with logic. Often, unhealed childhood wounds choose for you."},
+    tags:{ar:["وعي الذات","الطفولة"],fr:["Conscience de soi","Enfance"],en:["Self-awareness","Childhood"]} },
+  { id:"fear-of-solitude", category:"self-awareness",
+    ar:"لماذا نهرب من الوحدة؟ فهم الخوف من مواجهة الذات",
+    fr:"Pourquoi fuyons-nous la solitude ? Comprendre la peur de se retrouver face à soi",
+    en:"Why Do We Run From Being Alone? A Deep Look at the Fear of Facing Yourself",
+    hook:{ar:"الشخص الذي يخاف من الجلوس وحده في غرفة هادئة غالباً يهرب من أفكار لم يحسمها بعد.",fr:"Celui qui a peur de s'asseoir seul dans une pièce calme fuit souvent des pensées non résolues.",en:"The person who fears sitting alone in a quiet room is often running from unresolved thoughts."},
+    tags:{ar:["الوحدة","وعي الذات"],fr:["Solitude","Conscience de soi"],en:["Solitude","Self-awareness"]} },
+  { id:"perfectionism-trap", category:"self-awareness",
+    ar:"فخ المثالية: كيف يدمر السعي للكمال حياتك المهنية والعاطفية؟",
+    fr:"Le piège du perfectionnisme : comment il abîme votre vie professionnelle et personnelle",
+    en:"The Perfectionism Trap: How Chasing Perfect Is Ruining Your Work and Love Life",
+    hook:{ar:"المثالية ليست صفة إيجابية دائماً؛ هي أحياناً قناع أنيق يخفي خوفاً عميقاً من الفشل.",fr:"Le perfectionnisme n'est pas une qualité. C'est souvent un masque qui cache la peur de l'échec.",en:"Perfectionism isn't a positive trait. It's often a polished mask hiding a deep fear of failure."},
+    tags:{ar:["المثالية","الصحة النفسية"],fr:["Perfectionnisme","Santé mentale"],en:["Perfectionism","Mental health"]} },
+  { id:"real-healing-vs-suppression", category:"self-awareness",
+    ar:"الشفاء العاطفي: الفرق بين التجاوز الحقيقي وكبت المشاعر",
+    fr:"Guérison émotionnelle : la différence entre avancer vraiment et refouler ses émotions",
+    en:"Emotional Healing: The Difference Between Truly Moving On and Suppressing Feelings",
+    hook:{ar:"التظاهر بأنك بخير لا يعني أنك تجاوزت الألم؛ قد يعني فقط أنك أجلت الانفجار.",fr:"Faire semblant d'aller bien ne veut pas dire que vous avez tourné la page. Vous reportez peut-être l'explosion.",en:"Pretending you're fine doesn't mean you've moved on. You may just be postponing an emotional explosion."},
+    tags:{ar:["الشفاء","المشاعر"],fr:["Guérison","Émotions"],en:["Healing","Emotions"]} },
+  { id:"atomic-habits", category:"discipline",
+    ar:"كيف تغيّر العادات الصغيرة حياتك بالكامل",
+    fr:"Comment les petites habitudes peuvent transformer votre vie",
+    en:"How Small Habits Can Completely Transform Your Life",
+    hook:{ar:"هل وعدت نفسك ببداية جديدة ثم عدت للصفر؟ المشكلة ليست فيك، بل في حجم البداية.",fr:"Vous avez promis de changer puis tout abandonné ? Le problème n'est pas vous, mais la taille du départ.",en:"Have you promised yourself a fresh start and then fallen back to zero? The problem isn't you — it's the size of the start."},
+    tags:{ar:["العادات","تطوير الذات"],fr:["Habitudes","Développement personnel"],en:["Habits","Self-growth"]} },
+  { id:"deep-focus", category:"discipline",
+    ar:"قوة التركيز العميق في عالم مليء بالمشتتات",
+    fr:"Le pouvoir de la concentration profonde dans un monde de distractions",
+    en:"The Power of Deep Focus in a Distracted World",
+    hook:{ar:"كم مرة فتحت هاتفك دون أن تتذكر لماذا؟ هذا ليس صدفة، بل سرقة يومية لانتباهك.",fr:"Combien de fois avez-vous ouvert votre téléphone sans savoir pourquoi ? Ce n'est pas un hasard, c'est un vol d'attention.",en:"How many times did you pick up your phone without knowing why? That's not random — it's your attention being stolen."},
+    tags:{ar:["التركيز","الإنتاجية"],fr:["Concentration","Productivité"],en:["Focus","Productivity"]} },
+  { id:"emotional-resilience", category:"self-awareness",
+    ar:"المرونة العاطفية: كيف تنهض أقوى بعد الانتكاسات",
+    fr:"Résilience émotionnelle : se relever plus fort après les épreuves",
+    en:"Emotional Resilience: How to Bounce Back Stronger After Setbacks",
+    hook:{ar:"السقوط لا يكسرك، لكن الطريقة التي تتحدث بها مع نفسك بعد السقوط هي ما يحدد إن كنت ستنهض.",fr:"Ce n'est pas la chute qui vous brise, mais la manière dont vous vous parlez après.",en:"Falling doesn't break you. The way you talk to yourself after the fall is what decides whether you rise again."},
+    tags:{ar:["المرونة العاطفية","الصحة النفسية"],fr:["Résilience","Bien-être mental"],en:["Resilience","Mental well-being"]} }
+];
+
+
+const COVERS = [
+  "https://images.unsplash.com/photo-1499750310107-5fef28a66643?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1506784983877-45594efa4cbe?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1484480974693-6ca0a78fb36b?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1517960413843-0aee8e2b3285?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1474418397713-7ede21d49118?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1515378791036-0648a3ef77b2?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1434030216411-0b793f4b4173?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1490730141103-6cac27aaab94?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1503676260728-1c00da094a0b?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1508672019048-805c876b67e2?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1499209974431-9dddcece7f88?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1471107340929-a87cd0f5b5f3?auto=format&fit=crop&w=1600&q=80",
+  "https://images.unsplash.com/photo-1488190211105-8b0e65b80b4e?auto=format&fit=crop&w=1600&q=80"
+];
+const COVER_SLUGS = [
+  "smart-people-fail","hidden-signs-healing","five-minute-rule","calm-after-thirty","tired-without-effort",
+  "spot-manipulator","silent-reply","stop-justifying","real-love-vs-attention","firm-boundaries",
+  "rewire-hard-work","cheap-dopamine","do-more-in-week","morning-habits-success","unshakable-confidence",
+  "childhood-wounds","fear-of-solitude","perfectionism-trap","real-healing-vs-suppression","atomic-habits",
+  "deep-focus","emotional-resilience"
+];
+function coverForTopic(topicId){
+  const i = COVER_SLUGS.indexOf(topicId);
+  return COVERS[(i >= 0 ? i : 0) % COVERS.length];
+}
+
+// Topic-specific details to make each article unique and human.
+const DETAILS = {
+  "smart-people-fail":{ar:{scene:"تخيل طالبًا متفوقًا كان الأول على دفعته، لكنه بقي سنوات يؤجل إطلاق مشروعه لأنه ينتظر الخطة المثالية. في المقابل، شخص أقل منه معرفة بدأ بفكرة بسيطة، أخطأ، تعلم، وعدّل طريقه حتى نجح.",truth:"الذكاء يصبح عبئًا عندما يتحول إلى مبالغة في التحليل وخوف من الفشل أمام الناس.",steps:["حدد قرارًا واحدًا مؤجلًا واكتب أصغر خطوة تنفذه خلال 10 دقائق.","اسمح لنفسك بنسخة أولى ناقصة بدل انتظار النسخة المثالية.","اختبر الفكرة على نطاق صغير ثم قيّم النتيجة."],mistake:"اعتبار كثرة القراءة والتخطيط تقدمًا حقيقيًا بينما أنت تدور في مكانك."},
+    fr:{scene:"Imaginez un étudiant brillant qui repousse pendant des années son projet parce qu'il attend le plan parfait. Pendant ce temps, quelqu'un de moins savant commence petit, se trompe, apprend et avance.",truth:"L'intelligence devient un poids quand elle se transforme en suranalyse et en peur d'échouer devant les autres.",steps:["Choisissez une décision reportée et faites un pas de 10 minutes.","Autorisez-vous une première version imparfaite.","Testez l'idée à petite échelle puis ajustez."],mistake:"Confondre la planification infinie avec du vrai progrès."},
+    en:{scene:"Picture a top student who kept delaying his project for years because he wanted the perfect plan. Meanwhile, someone less knowledgeable started small, made mistakes, learned, and moved forward.",truth:"Intelligence becomes a burden when it turns into overthinking and fear of failing in public.",steps:["Pick one delayed decision and take a 10-minute first step.","Allow yourself an imperfect first version.","Test the idea on a small scale, then adjust."],mistake:"Mistaking endless planning for real progress."}},
+  "hidden-signs-healing":{ar:{scene:"قد تمر بأسبوع عادي ثم تلاحظ أنك لم تعد تراجع رسالة قديمة تؤلمك، أو أن موقفًا كان يكسرك سابقًا مرّ هذه المرة بهدوء. لا حدث درامي، فقط نفس أهدأ.",truth:"الشفاء لا يعني غياب الألم تمامًا، بل أن رد فعلك يصبح ألين وأوعى.",steps:["لاحظ المواقف التي لم تعد تثيرك كما قبل.","اكتب تغييرًا صغيرًا شعرت به هذا الشهر.","قدّر الهدوء الذي تبنيه بدل مطاردة الكمال."],mistake:"قياس الشفاء بغياب الحزن نهائيًا."},
+    fr:{scene:"Vous traversez une semaine ordinaire et réalisez que vous ne relisez plus un vieux message douloureux, ou qu'une situation difficile passe avec plus de calme.",truth:"Guérir ne veut pas dire ne plus souffrir, mais réagir avec plus de douceur et de lucidité.",steps:["Notez les situations qui vous déclenchent moins.","Écrivez un petit changement remarqué ce mois-ci.","Valorisez le calme construit, pas la perfection."],mistake:"Mesurer la guérison par l'absence totale de tristesse."},
+    en:{scene:"You go through an ordinary week and realize you didn't reread that old painful message, or a hard situation passed more calmly than before.",truth:"Healing doesn't mean pain disappears completely; it means your reaction becomes softer and wiser.",steps:["Notice situations that trigger you less.","Write down one small change you saw this month.","Value the calm you're building, not perfection."],mistake:"Measuring healing by the total absence of sadness."}},
+  "five-minute-rule":{ar:{scene:"تقف أمام مهمة بسيطة مثل ترتيب مكتبك أو كتابة فقرة، لكن عقلك يضخمها كجبل. تقول: سأبدأ عندما يتحسن مزاجي. فيمر اليوم.",truth:"الدماغ يخاف من حجم البداية لا من المهمة نفسها، وخمس دقائق تكسر هذا الحاجز.",steps:["اضبط مؤقتًا لخمس دقائق وابدأ دون مفاوضة.","جهّز أول خطوة مسبقًا: افتح الملف أو اكتب سطرًا واحدًا.","بعد خمس دقائق قرر الاستمرار أو التوقف دون لوم."],mistake:"انتظار الدافع قبل البدء، بينما الدافع يأتي بعد الحركة."},
+    fr:{scene:"Une petite tâche vous attend, mais votre cerveau la transforme en montagne. Vous attendez le bon mood, et la journée passe.",truth:"Le cerveau a peur du démarrage, pas de la tâche. Cinq minutes suffisent pour casser la barrière.",steps:["Lancez un minuteur de 5 minutes.","Préparez la première action à l'avance.","Après 5 minutes, continuez ou arrêtez sans culpabiliser."],mistake:"Attendre la motivation avant d'agir."},
+    en:{scene:"A small task is waiting, but your brain makes it feel huge. You wait for the right mood, and the day slips away.",truth:"Your brain fears the start, not the task. Five minutes can break that barrier.",steps:["Set a 5-minute timer and start.","Prepare the first action in advance.","After five minutes, continue or stop without guilt."],mistake:"Waiting for motivation before taking action."}},
+  "calm-after-thirty":{ar:{scene:"في العشرينات قد تلاحق قبول الجميع وتشرح نفسك كثيرًا. بعد الثلاثين تكتشف أن راحتك أغلى من إرضاء كل الناس.",truth:"الهدوء النفسي بعد الثلاثين يأتي غالبًا من تقليل الضجيج لا من إضافة المزيد.",steps:["قلل التزامات لا تمنحك قيمة حقيقية.","اختر علاقات قليلة آمنة وصادقة.","توقف عن شرح قراراتك لكل شخص."],mistake:"اعتبار الرغبة في الهدوء أنانية وهي في الحقيقة نضج."},
+    fr:{scene:"À 20 ans, vous cherchez l'approbation de tout le monde. Après 30 ans, vous comprenez que votre paix vaut plus que plaire à tous.",truth:"La paix intérieure vient souvent quand on retire du bruit, pas quand on en ajoute.",steps:["Réduisez les engagements sans vraie valeur.","Gardez peu de relations, mais sûres.","Arrêtez de justifier chaque choix."],mistake:"Confondre le besoin de calme avec de l'égoïsme."},
+    en:{scene:"In your twenties you may chase everyone's approval. After thirty, you realize peace matters more than pleasing everyone.",truth:"Inner peace often comes from removing noise, not adding more.",steps:["Cut commitments that give no real value.","Keep fewer but safer relationships.","Stop explaining every choice."],mistake:"Confusing the need for calm with selfishness."}},
+  "tired-without-effort":{ar:{scene:"تستيقظ مرهقًا رغم أنك لم تعمل جسديًا. السبب غالبًا ليس في جسمك بل في التفكير الزائد، القلق، والرسائل التي لم تتوقف.",truth:"الإرهاق الذهني يستهلك طاقة الجسم كما يفعل الجهد البدني، وأحيانًا أكثر.",steps:["خصص وقتًا محددًا للقلق بدل حمله طوال اليوم.","أغلق الإشعارات لفترات قصيرة.","اكتب ما يدور في رأسك قبل النوم لتفريغ ذهنك."],mistake:"لوم نفسك على الكسل بينما أنت منهك ذهنيًا."},
+    fr:{scene:"Vous vous réveillez fatigué sans effort physique. La cause est souvent mentale : surcharge, inquiétude, notifications constantes.",truth:"La fatigue mentale consomme autant d'énergie que l'effort physique, parfois plus.",steps:["Donnez au souci un créneau limité.","Coupez les notifications par moments.","Écrivez vos pensées avant de dormir."],mistake:"Vous accuser de paresse alors que vous êtes épuisé mentalement."},
+    en:{scene:"You wake up tired even without physical work. The cause is often mental: overthinking, worry, and constant notifications.",truth:"Mental fatigue can drain as much energy as physical effort, sometimes more.",steps:["Give worry a limited time slot.","Turn off notifications for short periods.","Write your thoughts down before sleep."],mistake:"Blaming yourself for laziness when you're mentally drained."}},
+  "spot-manipulator":{ar:{scene:"تخرج من محادثة وتشعر بالذنب دون سبب واضح. تعيد الكلام في رأسك فتكتشف أن الطرف الآخر لوى المعنى وجعلك تشك في نفسك.",truth:"المتلاعب لا يحتاج للصراخ؛ يكفيه أن يربك إحساسك بالواقع.",steps:["انتبه لعبارات مثل: أنت تبالغ، لم أقل هذا، أنت حساس جدًا.","تمسك بالوقائع لا بالمشاعر المشوشة فقط.","ضع حدًا واضحًا عندما يتكرر التشويه."],mistake:"تبرير السلوك المؤذي لأن الشخص لطيف أحيانًا."},
+    fr:{scene:"Après une conversation, vous vous sentez coupable sans raison claire. En y repensant, vous voyez que l'autre a tordu vos mots.",truth:"Un manipulateur n'a pas besoin de crier. Il lui suffit de brouiller votre perception.",steps:["Repérez les phrases qui minimisent votre ressenti.","Tenez-vous aux faits.","Posez une limite quand le schéma se répète."],mistake:"Excuser un comportement blessant parce qu'il est parfois gentil."},
+    en:{scene:"After a conversation you feel guilty for no clear reason. Looking back, you notice the other person twisted your words.",truth:"A manipulator doesn't need to shout. They just need to blur your sense of reality.",steps:["Notice phrases that dismiss your feelings.","Stick to facts.","Set a clear limit when the pattern repeats."],mistake:"Excusing harmful behavior because the person is sometimes nice."}},
+  "silent-reply":{ar:{scene:"في نقاش حاد، يرتفع صوتك فتنسى فكرتك الأساسية، وينتهي الحوار بفوز الغضب لا المنطق.",truth:"الهدوء ليس ضعفًا؛ هو وسيلة تجعل كلامك أوضح وأقوى.",steps:["خذ نفسًا قبل الرد.","اخفض صوتك بدل رفعه عندما تتوتر.","اسأل سؤالًا واضحًا بدل مهاجمة الشخص."],mistake:"محاولة كسب النقاش بالصوت العالي."},
+    fr:{scene:"Dans une dispute, vous élevez la voix et perdez le fil. La colère gagne, pas la clarté.",truth:"Le calme n'est pas une faiblesse. Il rend vos mots plus forts.",steps:["Respirez avant de répondre.","Baissez le ton quand la tension monte.","Posez une question claire au lieu d'attaquer."],mistake:"Croire que parler plus fort donne raison."},
+    en:{scene:"In a heated argument, you raise your voice and lose your point. Anger wins, not clarity.",truth:"Calm isn't weakness. It makes your words stronger.",steps:["Breathe before replying.","Lower your tone when tension rises.","Ask a clear question instead of attacking."],mistake:"Trying to win by getting louder."}},
+  "stop-justifying":{ar:{scene:"تعتذر لأنك لم ترد سريعًا، تشرح لماذا تحتاج راحة، وتقدم أسبابًا طويلة لقرار بسيط. في النهاية تشعر أنك مُتهم.",truth:"التبرير المفرط يعلم الناس أن حدودك قابلة للتفاوض.",steps:["اجعل جوابك قصيرًا وواضحًا.","لا تشرح قرارًا لا يخص أحدًا.","تقبل أن بعض الناس لن يعجبهم اختيارك."],mistake:"اعتبار الشرح الطويل دليل احترام."},
+    fr:{scene:"Vous vous excusez de répondre tard, vous expliquez pourquoi vous avez besoin de repos, vous justifiez un choix simple.",truth:"Trop vous justifier apprend aux autres que vos limites se négocient.",steps:["Répondez court et clair.","N'expliquez pas ce qui ne regarde personne.","Acceptez que certains n'aimeront pas vos choix."],mistake:"Confondre longues explications et respect."},
+    en:{scene:"You apologize for replying late, explain why you need rest, and give long reasons for a simple choice.",truth:"Over-justifying teaches people your boundaries are negotiable.",steps:["Keep your answer short and clear.","Don't explain what isn't theirs to judge.","Accept that some people won't like your choices."],mistake:"Confusing long explanations with respect."}},
+  "real-love-vs-attention":{ar:{scene:"عندما كنت تعطي اهتمامًا دائمًا كان كل شيء جميلًا. لكن بمجرد أن انشغلت أو وضعت حدًا، تغيّر وجهه.",truth:"الحب الحقيقي يظهر في الثبات والاحترام، لا في الاستمتاع بالاهتمام فقط.",steps:["راقب الأفعال لا الكلمات.","لاحظ كيف يتصرف عندما تقول لا.","اسأل نفسك: هل يشعر معي بالأمان أم بالملل عندما لا أقدّم شيئًا؟"],mistake:"الخلط بين الاندفاع والانتباه وبين الحب."},
+    fr:{scene:"Quand vous donniez beaucoup d'attention, tout allait bien. Dès que vous avez posé une limite, son comportement a changé.",truth:"L'amour réel se voit dans la constance et le respect, pas seulement dans l'attention reçue.",steps:["Observez les actes, pas les mots.","Regardez sa réaction quand vous dites non.","Demandez-vous s'il tient à vous ou à ce que vous donnez."],mistake:"Confondre excitation et amour."},
+    en:{scene:"When you gave constant attention, everything felt great. The moment you got busy or set a limit, their behavior changed.",truth:"Real love shows in consistency and respect, not in enjoying your attention alone.",steps:["Watch actions, not words.","Notice how they react when you say no.","Ask whether they value you or what you provide."],mistake:"Confusing excitement and attention with love."}},
+  "firm-boundaries":{ar:{scene:"تقول نعم وأنت تريد أن تقول لا، ثم تعود للبيت غاضبًا من نفسك. المشكلة ليست في الناس فقط، بل في غياب الحد.",truth:"الحدود الواضحة تحمي العلاقة من الاستغلال وتمنحها احترامًا.",steps:["استخدم جملًا قصيرة: لا أستطيع هذا الآن.","لا تعتذر بإفراط عن حد صحي.","كرّر حدك بهدوء دون شرح طويل."],mistake:"ظن أن الطيبة تعني قبول كل شيء."},
+    fr:{scene:"Vous dites oui alors que vous pensez non, puis vous rentrez frustré. Le problème n'est pas seulement les autres, c'est l'absence de limite.",truth:"Des limites claires protègent la relation et créent du respect.",steps:["Utilisez des phrases courtes : je ne peux pas maintenant.","N'exagérez pas les excuses pour une limite saine.","Répétez calmement votre limite."],mistake:"Croire que la gentillesse veut dire tout accepter."},
+    en:{scene:"You say yes when you mean no, then come home frustrated. The problem isn't only other people; it's the missing boundary.",truth:"Clear boundaries protect relationships and build respect.",steps:["Use short sentences: I can't do that now.","Don't over-apologize for a healthy limit.","Repeat your boundary calmly."],mistake:"Thinking kindness means accepting everything."}},
+  "rewire-hard-work":{ar:{scene:"تبدأ بحماس يومًا واحدًا ثم تتوقف عندما يصبح الأمر صعبًا. ليس لأنك ضعيف، بل لأن عقلك يفضل المكافأة السريعة.",truth:"العقل يتعلم حب الجهد عندما يربط الجهد بمكافأة صغيرة وشعور واضح بالتقدم.",steps:["ابدأ بمهام صعبة لمدة 10 دقائق فقط.","احتفل بإنجاز صغير بعد الجهد.","اربط العمل الصعب بهوية: أنا شخص ينجز لا شخص ينتظر المزاج."],mistake:"الاعتماد على الحماس بدل بناء نظام."},
+    fr:{scene:"Vous commencez fort puis vous abandonnez quand c'est dur. Ce n'est pas une faiblesse, c'est le cerveau qui cherche la récompense rapide.",truth:"Le cerveau apprend à aimer l'effort quand il voit un progrès concret.",steps:["Commencez par 10 minutes d'effort.","Célébrez une petite victoire.","Associez l'effort à une identité : je suis quelqu'un qui agit."],mistake:"Compter sur la motivation au lieu d'un système."},
+    en:{scene:"You start strong then quit when it gets hard. That's not weakness; it's your brain chasing quick reward.",truth:"Your brain learns to enjoy effort when it sees real progress.",steps:["Start with 10 minutes of hard work.","Celebrate a small win.","Tie effort to identity: I'm someone who shows up."],mistake:"Relying on motivation instead of a system."}},
+  "cheap-dopamine":{ar:{scene:"تمسك الهاتف لتبحث عن شيء مهم، وبعد 30 دقيقة تجد نفسك تتنقل بين فيديوهات قصيرة دون أن تتذكر لماذا بدأت.",truth:"الدوبامين الرخيص يعطي دماغك مكافأة سريعة فيجعله يرفض المهام التي تحتاج صبرًا.",steps:["أبعد الهاتف عن مكان العمل.","اجعل المتعة السريعة أقل سهولة: احذف تطبيقًا أو عطّل الإشعارات.","استبدل العادة لا تحاربها فقط: كتاب، مشي، أو مهمة قصيرة."],mistake:"محاولة استعادة التركيز بينما المشتت في يدك."},
+    fr:{scene:"Vous prenez le téléphone pour une chose importante et 30 minutes plus tard vous scrollez sans but.",truth:"La dopamine facile donne une récompense rapide et rend les tâches lentes insupportables.",steps:["Éloignez le téléphone du bureau.","Rendez la distraction moins accessible.","Remplacez l'habitude au lieu de juste la combattre."],mistake:"Vouloir se concentrer avec la distraction à portée de main."},
+    en:{scene:"You pick up your phone for one important thing, then 30 minutes later you're scrolling with no purpose.",truth:"Cheap dopamine gives quick rewards and makes slow tasks feel unbearable.",steps:["Keep your phone away from your desk.","Make distraction harder to reach.","Replace the habit instead of only fighting it."],mistake:"Trying to focus while the distraction is in your hand."}},
+  "do-more-in-week":{ar:{scene:"شخصان يعملان بنفس عدد الساعات. الأول ينهي المهم، والثاني يظل مشغولًا طوال اليوم دون نتيجة واضحة.",truth:"الإنجاز العالي ليس كثرة حركة، بل وضوح أولويات وشجاعة الحذف.",steps:["حدد أهم 3 مهام فقط لليوم.","احذف أو أجّل ما لا يخدم هدف الأسبوع.","اعمل في فترات تركيز بلا إشعارات."],mistake:"قياس الإنتاجية بالانشغال لا بالنتيجة."},
+    fr:{scene:"Deux personnes travaillent autant d'heures. L'une avance vraiment, l'autre reste occupée sans résultat clair.",truth:"La vraie productivité vient des priorités, pas du bruit.",steps:["Choisissez seulement 3 tâches importantes.","Supprimez ou reportez le reste.","Travaillez en blocs de concentration."],mistake:"Mesurer la productivité par l'agitation."},
+    en:{scene:"Two people work the same hours. One makes real progress; the other stays busy with little to show.",truth:"High achievement comes from clear priorities, not constant motion.",steps:["Pick only 3 important tasks for the day.","Delete or delay the rest.","Work in focused blocks."],mistake:"Measuring productivity by busyness."}},
+  "morning-habits-success":{ar:{scene:"تستيقظ وتمسك هاتفك مباشرة، فتبدأ يومك بمقارنات ورسائل وضغط قبل أن تلتقط أنفاسك.",truth:"بداية اليوم تحدد مزاجه. دقائق الصباح الأولى إما أن تملكها أو يملكها غيرك.",steps:["لا تفتح الهاتف لأول 20 دقيقة.","اشرب ماء وتحرك قليلًا.","اكتب مهمة واحدة أهم من غيرها."],mistake:"ظن أن الروتين الصباحي يجب أن يكون طويلًا ومثاليًا."},
+    fr:{scene:"Vous vous réveillez et prenez le téléphone aussitôt. Votre journée commence avec pression et comparaison.",truth:"Le début de la journée donne le ton. Les premières minutes comptent.",steps:["Pas de téléphone pendant 20 minutes.","Buvez de l'eau et bougez un peu.","Écrivez une seule priorité."],mistake:"Croire qu'une routine doit être parfaite et longue."},
+    en:{scene:"You wake up and grab your phone immediately. Your day starts with pressure and comparison before you even breathe.",truth:"The start of your day sets the tone. The first minutes matter.",steps:["No phone for the first 20 minutes.","Drink water and move a little.","Write one top priority."],mistake:"Thinking a morning routine must be long and perfect."}},
+  "unshakable-confidence":{ar:{scene:"تنتظر أن تشعر بالثقة قبل أن تتكلم أو تقدم على خطوة جديدة، لكن هذا الشعور لا يأتي.",truth:"الثقة تُبنى من الأدلة. كل وعد صغير تفي به لنفسك يصبح دليلًا جديدًا.",steps:["اختر وعدًا صغيرًا يوميًا ونفذه.","سجل إنجازاتك ولو كانت بسيطة.","تحدث مع نفسك بصدق لا بقسوة."],mistake:"انتظار شعور الثقة قبل الفعل."},
+    fr:{scene:"Vous attendez de vous sentir confiant avant d'agir, mais ce sentiment ne vient pas.",truth:"La confiance se construit avec des preuves, pas avec des slogans.",steps:["Tenez une petite promesse quotidienne.","Notez vos progrès, même petits.","Parlez-vous avec honnêteté, pas dureté."],mistake:"Attendre de se sentir prêt avant d'agir."},
+    en:{scene:"You wait to feel confident before acting, but the feeling never arrives.",truth:"Confidence is built from evidence, not slogans.",steps:["Keep one small promise daily.","Track small wins.","Talk to yourself with honesty, not cruelty."],mistake:"Waiting to feel ready before acting."}},
+  "childhood-wounds":{ar:{scene:"تنفعل بقوة من نقد بسيط في العمل، أو تتمسك بعلاقة مؤذية لأنك تخاف الهجر. أحيانًا الجرح قديم لكن زر الألم حاضر.",truth:"ما لم يُفهم من الماضي يعيد نفسه في الحاضر بأشكال مختلفة.",steps:["لاحظ المواقف التي تثير رد فعل أكبر من حجمها.","اسأل: هل هذا عن الآن أم عن شعور قديم؟","اطلب دعمًا آمنًا عندما يكون الجرح عميقًا."],mistake:"إنكار أثر الطفولة والقول: هذا قديم ولا يهم."},
+    fr:{scene:"Une critique légère vous blesse trop, ou vous restez dans une relation qui fait mal par peur d'être abandonné.",truth:"Ce qu'on ne comprend pas du passé se répète souvent au présent.",steps:["Repérez les réactions disproportionnées.","Demandez-vous si c'est le présent ou une vieille blessure.","Cherchez un soutien sûr si nécessaire."],mistake:"Nier l'impact de l'enfance."},
+    en:{scene:"A small criticism hits too hard, or you stay in a painful relationship because you fear abandonment.",truth:"What we don't understand from the past often repeats in the present.",steps:["Notice reactions bigger than the situation.","Ask: is this about now or an old wound?","Seek safe support when needed."],mistake:"Denying childhood impact."}},
+  "fear-of-solitude":{ar:{scene:"بمجرد أن تصبح وحدك تفتح الهاتف، تشغل فيديو، أو تراسل أي شخص. الصمت يبدو ثقيلًا لأنك تلتقي فيه بنفسك.",truth:"الوحدة ليست مشكلة دائمًا؛ الخوف منها يأتي عندما تكون علاقتنا بذواتنا غير مريحة.",steps:["اجلس 10 دقائق بلا ضجيج يوميًا.","دوّن ما يظهر في ذهنك دون حكم.","حوّل الوحدة إلى موعد مع نفسك لا عقوبة."],mistake:"الهروب الدائم من الصمت بدل فهمه."},
+    fr:{scene:"Dès que vous êtes seul, vous prenez le téléphone ou cherchez du bruit. Le silence vous met face à vous-même.",truth:"La solitude n'est pas le problème. Le malaise vient souvent de la relation avec soi.",steps:["Asseyez-vous 10 minutes sans bruit.","Notez vos pensées sans jugement.","Faites de la solitude un rendez-vous avec vous."],mistake:"Fuir le silence en permanence."},
+    en:{scene:"The moment you're alone, you grab your phone or look for noise. Silence makes you face yourself.",truth:"Solitude isn't always the problem; discomfort comes from an uneasy relationship with yourself.",steps:["Sit for 10 minutes without noise.","Write your thoughts without judgment.","Turn solitude into time with yourself, not punishment."],mistake:"Constantly escaping silence."}},
+  "perfectionism-trap":{ar:{scene:"تؤجل نشر عملك لأنه ليس مثاليًا، وتراجع الرسالة عشر مرات، وتتعطل لأن الخطأ يبدو مخيفًا.",truth:"المثالية غالبًا خوف متخفٍ من الحكم أو الفشل، وليست معيار جودة فقط.",steps:["حدد معيار \"جيد بما يكفي\".","شارك العمل قبل أن يصبح مثاليًا.","تعلم من الملاحظات بدل السعي لرضا الجميع."],mistake:"ظن أن التأجيل حتى الكمال احتراف."},
+    fr:{scene:"Vous retardez un projet parce qu'il n'est pas parfait. Vous corrigez encore et encore, et rien ne sort.",truth:"Le perfectionnisme cache souvent la peur du jugement, pas seulement l'amour de la qualité.",steps:["Définissez un niveau \"assez bon\".","Partagez avant la perfection.","Apprenez des retours."],mistake:"Confondre retard et professionnalisme."},
+    en:{scene:"You delay a project because it's not perfect. You keep tweaking, and nothing gets shipped.",truth:"Perfectionism often hides fear of judgment, not just high standards.",steps:["Define a 'good enough' standard.","Share before it's perfect.","Learn from feedback."],mistake:"Confusing delay with professionalism."}},
+  "real-healing-vs-suppression":{ar:{scene:"تقول: أنا بخير، لكنك تتفجر من موقف صغير أو تشعر بثقل دائم. أنت لم تتجاوز، أنت فقط ضغطت المشاعر للأسفل.",truth:"التجاوز الحقيقي يعني أن تفهم الشعور وتعالجه، لا أن تتجاهله.",steps:["سمِّ الشعور بدل إنكاره.","تحدث لشخص آمن أو اكتب ما تشعر به.","امنح نفسك وقتًا للهضم لا للهروب."],mistake:"اعتبار الكبت قوة."},
+    fr:{scene:"Vous dites que ça va, mais une petite chose vous fait exploser. Vous n'avez pas avancé, vous avez refoulé.",truth:"Avancer vraiment, c'est comprendre l'émotion, pas l'enterrer.",steps:["Nommez ce que vous ressentez.","Parlez-en ou écrivez.","Donnez-vous du temps pour digérer."],mistake:"Confondre refoulement et force."},
+    en:{scene:"You say you're fine, but a small thing makes you explode. You didn't move on; you pushed feelings down.",truth:"Real healing means understanding the feeling, not burying it.",steps:["Name what you feel.","Talk to someone safe or write it down.","Give yourself time to process."],mistake:"Confusing suppression with strength."}},
+  "atomic-habits":{ar:{scene:"تقرر أن تقرأ ساعة يوميًا، تتمسك يومين ثم تتوقف. الهدف كان كبيرًا جدًا على بداية مرهقة.",truth:"العادات الصغيرة تنجح لأنها لا تستنزف قوة الإرادة.",steps:["ابدأ بعادة من دقيقتين.","اربطها بعادة موجودة مثل بعد صلاة الفجر أو بعد القهوة.","اجعل النجاح سهلًا ومرئيًا."],mistake:"البدء بحماس مبالغ ثم الانقطاع."},
+    fr:{scene:"Vous décidez de lire une heure par jour, vous tenez deux jours puis vous arrêtez. Le départ était trop grand.",truth:"Les petites habitudes marchent parce qu'elles demandent peu de volonté.",steps:["Commencez par 2 minutes.","Accrochez l'habitude à une routine existante.","Rendez le succès visible et facile."],mistake:"Commencer trop grand puis abandonner."},
+    en:{scene:"You decide to read an hour a day, stick for two days, then stop. The start was too big.",truth:"Small habits work because they don't drain willpower.",steps:["Start with 2 minutes.","Attach it to an existing routine.","Make success easy and visible."],mistake:"Starting too big and burning out."}},
+  "deep-focus":{ar:{scene:"تجلس للعمل، ثم إشعار، ثم رسالة، ثم فيديو قصير. تمر ساعة وأنت تشعر أنك مشغول لكن دون إنجاز حقيقي.",truth:"التركيز ليس موهبة نادرة؛ هو بيئة ونظام.",steps:["أغلق الإشعارات قبل العمل.","خصص 25 إلى 50 دقيقة لمهمة واحدة.","ضع الهاتف في غرفة أخرى إن استطعت."],mistake:"اتهام نفسك بقلة الذكاء بينما المشكلة في المشتتات."},
+    fr:{scene:"Vous vous mettez au travail, puis une notification, un message, une vidéo. Une heure passe sans vrai résultat.",truth:"La concentration n'est pas un talent rare. C'est un environnement.",steps:["Coupez les notifications.","Travaillez sur une seule tâche pendant 25 à 50 minutes.","Éloignez le téléphone."],mistake:"Se blâmer au lieu de corriger l'environnement."},
+    en:{scene:"You sit down to work, then a notification, a message, a short video. An hour passes with no real output.",truth:"Focus isn't a rare talent; it's an environment and a system.",steps:["Turn off notifications.","Work on one task for 25–50 minutes.","Keep your phone out of reach."],mistake:"Blaming yourself instead of fixing the environment."}},
+  "emotional-resilience":{ar:{scene:"تفشل في مقابلة عمل أو علاقة، فيبدأ صوت داخلي قاسٍ يقول: أنت لا تصلح. هذا الصوت هو ما يطيل السقطة.",truth:"المرونة العاطفية لا تعني عدم التألم، بل القدرة على النهوض دون قسوة على الذات.",steps:["اعترف بالألم دون تهويل.","اسأل: ماذا تعلمت؟ ماذا سأفعل بشكل مختلف؟","عد بخطوة صغيرة بدل انتظار الشجاعة الكاملة."],mistake:"اعتبار اللوم الذاتي وسيلة للتحسن."},
+    fr:{scene:"Après un échec, une petite voix intérieure dit : tu n'es pas capable. C'est elle qui prolonge la chute.",truth:"La résilience ne veut pas dire ne pas souffrir, mais se relever sans se maltraiter.",steps:["Reconnaissez la douleur sans exagérer.","Demandez : qu'ai-je appris ?","Revenez avec un petit pas."],mistake:"Croire que se critiquer aide à avancer."},
+    en:{scene:"After a setback, a harsh inner voice says: you're not good enough. That voice makes the fall last longer.",truth:"Resilience doesn't mean no pain; it means getting up without attacking yourself.",steps:["Acknowledge the pain without dramatizing.","Ask: what did I learn?","Return with one small step."],mistake:"Using self-blame as a growth strategy."}}
+};
+
+
+
+
+function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
+
+function slugify(text) {
+  return text.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/\s+/g, "-").replace(/-+/g, "-").slice(0, 80);
+}
+
+function readingTime(text, lang) {
+  const words = text.trim().split(/\s+/).length;
+  const wpm = lang === "ar" ? 180 : 220;
+  return Math.max(3, Math.ceil(words / wpm));
+}
+
+function makeExcerpt(content, lang) {
+  const plain = content.replace(/[#>*_`\-\n]/g, " ").replace(/\s+/g, " ").trim();
+  const max = lang === "ar" ? 170 : 180;
+  return plain.length > max ? plain.slice(0, max).trim() + "..." : plain;
+}
+
+function getExistingSlugs(lang) {
+  const dir = path.join(CONTENT_DIR, lang);
+  if (!fs.existsSync(dir)) return new Set();
+  return new Set(fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.replace(/\.json$/, "")));
+}
+
+function pickTopics(count, existingUnion) {
+  const available = TOPIC_BANK.filter((t) => !existingUnion.has(t.id));
+  const source = available.length >= count ? available : TOPIC_BANK.filter((t) => !existingUnion.has(t.id)).concat(TOPIC_BANK);
+  // prefer unused
+  const picked = [];
+  for (const t of source) { if (!picked.find(p=>p.id===t.id)) picked.push(t); if (picked.length>=count) break; }
+  return picked;
+}
+
+function buildPrompt(topic, lang) {
+  const langName = { ar: "Arabic", fr: "French", en: "English" }[lang];
+  const title = topic[lang];
+  const hook = topic.hook ? topic.hook[lang] : "";
+  return `Write a long-form, high-quality self-development article in ${langName}.
+Title: ${title}
+Category: ${topic.category}
+Opening hook idea (rewrite naturally, keep meaning): "${hook}"
+
+Strict requirements:
+- ${langName} only.
+- 1100 to 1500 words.
+- Start with a strong hook (2-3 sentences) that grabs attention.
+- Human, warm, clear, non-robotic tone. No clichés, no generic filler.
+- Use simple concrete language and short paragraphs.
+- Structure: hook intro, then 5-6 sections with ## headings, and a short practical conclusion.
+- Include real-life examples, small scenarios, and one short bullet list with practical steps.
+- Add nuance: mention common mistakes and why they happen.
+- Do NOT include an H1. Start directly with the hook paragraph.
+- Do NOT mention AI. Do NOT use "in today's fast-paced world" or "delve".
+- Output plain Markdown only.`;
+}
+
+function fallbackArticle(topic, lang) {
+  const d = (DETAILS[topic.id] && DETAILS[topic.id][lang]) ? DETAILS[topic.id][lang] : null;
+  const title = topic[lang];
+  const hook = (topic.hook && topic.hook[lang]) ? topic.hook[lang] : title;
+  const scene = d ? d.scene : title;
+  const truth = d ? d.truth : "";
+  const steps = d ? d.steps : [];
+  const mistake = d ? d.mistake : "";
+
+  const L = {
+    ar: {
+      s1: "لماذا يلمسنا هذا الموضوع فعلًا؟",
+      s1b: `عندما نتحدث عن "${title}" فنحن لا نتحدث عن شعار جميل، بل عن شيء يظهر في قراراتنا اليومية. يظهر في طريقة تأجيلنا، في علاقتنا بالناس، وفي اللحظة التي نختار فيها الصمت أو الهروب أو المواجهة. كثيرون يقرأون نصائح كثيرة، لكنهم يبقون في المكان نفسه لأن الفكرة لم تلمس التفاصيل الحقيقية في حياتهم.`,
+      s1c: `المثال هنا بسيط: ${scene} هذا النوع من المواقف يكشف أن المشكلة ليست نقص معلومات فقط، بل نقص وضوح في اللحظة المناسبة. نحن لا نحتاج صوتًا يلومنا، بل فهمًا يشرح ما الذي يحدث داخلنا ولماذا نكرر السلوك نفسه.`,
+      s1d: `أضف إلى ذلك أن حياتنا اليوم مليئة بالمقارنات والضغوط. ترى الناس من الخارج فتظن أنهم يملكون السر، بينما كل شخص يحمل معركته الخاصة. لهذا من المهم أن نتعامل مع هذا الموضوع بواقعية: لا جلد ذات، ولا تبرير دائم، بل فهم وممارسة. عندما تقرأ عن "${title}" تذكر أن الفكرة ليست أن تصبح شخصًا آخر بين ليلة وضحاها، بل أن تصبح أوضح وأهدأ في اختياراتك. هذا النوع من التغيير يصنع فرقًا صامتًا لكنه عميق. قد لا يلاحظه الناس فورًا، لكنك ستشعر به في طريقة نومك، في قراراتك، وفي علاقتك مع نفسك.`,
+      s2: "ما الذي يحدث في الداخل؟",
+      s2b: `${truth} العقل يحاول حمايتك بطريقته الخاصة. أحيانًا يحميك بالتأجيل، وأحيانًا بالمبالغة في التفكير، وأحيانًا بإقناعك أن الوضع طبيعي ولا يحتاج مراجعة. المشكلة أن وسائل الحماية هذه قديمة، وقد لا تناسب المرحلة التي تعيشها الآن.`,
+      s2c: `لذلك لا يكفي أن تقول لنفسك "يجب أن أتغير". السؤال الأصدق هو: ما الذي يخيفني؟ ما الذي أحاول تجنبه؟ وما الثمن الذي أدفعه عندما أبقى كما أنا؟ عندما تجيب بصدق، تبدأ الصورة تتبدل. الوعي هنا ليس رفاهية، بل خطوة عملية.`,
+      s2d: `ومن المفيد أن تتذكر أن السلوك الذي لا يعجبك اليوم كان له سبب يومًا ما. ربما كان يحميك، أو يقلل القلق، أو يساعدك على التأقلم. لكن ما كان مفيدًا في مرحلة قديمة قد يصبح عبئًا في مرحلة جديدة. هذا النظر اللطيف يساعدك على التغيير بدون أن تكره نفسك.`,
+      s3: "موقف واقعي يوضح الفكرة",
+      s3b: `تخيل شخصًا يعيش هذا النمط لأشهر. كل مرة يعد نفسه أن يتصرف بشكل أفضل، ثم يعود لنفس النقطة. ليس لأنه ضعيف، بل لأن المحفز نفسه يتكرر: ضغط، خوف، مقارنة، أو تعب. دون ملاحظة المحفز، سيبدو التغيير كأنه حظ.`,
+      s3c: `الفرق يبدأ حين تراقب اللحظة قبل رد الفعل. ماذا قلت لنفسك؟ ما الإحساس الذي ظهر في جسدك؟ هل كان هناك خوف من الرفض، أو رغبة في الكمال، أو إحساس بالذنب؟ هذه التفاصيل الصغيرة هي مفتاح الفهم. ومن يفهم التفاصيل يملك خيارًا.`,
+      s3d: `جرّب أيضًا أن تكتب ما حدث كما لو كنت تشرح لصديق محايد. الكتابة تزيل الضباب وتجعلك ترى الفارق بين ما حدث فعلًا وبين ما أضفته عليه من تأويل. هذا التمرين بسيط لكنه قوي، لأنه ينقلك من الانفعال إلى الملاحظة. ومع التكرار ستلاحظ أن اللحظة التي كانت تجرّك تلقائيًا أصبحت فيها مساحة صغيرة للتفكير. هذه المساحة هي المكان الذي يبدأ فيه التغيير الحقيقي.`,
+      s4: "خطوات عملية صغيرة",
+      s4b: "لا تحتاج خطة قاسية ولا قفزة كبيرة. جرّب هذا:",
+      stepsTitle: "خطوات بسيطة",
+      s5: "أخطاء شائعة",
+      s5b: `${mistake} ومن الأخطاء أيضًا أن تنتظر تحولًا كاملًا بسرعة. التغيير الحقيقي غالبًا بطيء وهادئ. قد تتقدم يومين ثم تتعثر، وهذا طبيعي. المهم أن تعود دون جلد ذات.`,
+      s5c: "خطأ آخر هو مقارنة طريقك بغيرك. أنت لا ترى خلفيات الناس ولا ضغوطهم ولا تفاصيل حياتهم. قارن نفسك بما كنت عليه أنت قبل شهر، لا بما يظهر على الآخرين. كذلك لا تبحث عن حل سحري واحد؛ ما يصلح لشخص قد لا يصلح لك. خذ ما يناسب واقعك.",
+      s6: "كيف تحافظ على التقدم؟",
+      s6b: "التقدم لا يعتمد على الحماس وحده. الحماس يزورك ثم يغادر. ما يبقى هو النظام الصغير: عادة واضحة، بيئة مساعدة، وتذكير لطيف عندما تتعثر. اجعل الخطوة الصحيحة أسهل من الخطوة الخاطئة. ضع الهاتف بعيدًا، جهّز ما تحتاجه مسبقًا، أو اطلب دعمًا من شخص تثق به.",
+      s6c: "وأيضًا كن واقعيًا. سيكون هناك أيام ضعيفة. يوم سيئ لا يعني أنك فشلت، بل يعني أنك إنسان. المهم أن يكون لديك طريق للعودة. العودة أهم من الكمال.",
+      s7: "نظرة أعمق: ماذا لو عدت للطريقة القديمة؟",
+      s7b: "من الطبيعي أن تعود للعادات القديمة أحيانًا، خصوصًا في أيام الضغط. لا تتعامل مع هذا كدليل على أنك لم تتغير. اعتبره إشارة: هناك شيء يستنزفك أو يخيفك الآن. بدلاً من اللوم، اسأل نفسك ما الذي كان مختلفًا في هذا اليوم؟ هل كنت متعبًا؟ هل كنت وحدك؟ هل دخلت موقفًا يعيد نفس الجرح؟",
+      s7c: "حين تفهم السياق، يصبح الرجوع أقل غموضًا. يمكنك أن تجهز خطة بسيطة لهذه اللحظات: عبارة تقولها لنفسك، شخص تتواصل معه، أو خطوة صغيرة تعيدك للمسار. المهم أن تخفف حدة السقوط حتى لا يتحول إلى استسلام طويل.",
+      s8: "خطة أسبوع واحدة",
+      s8b: "جرّب تطبيقًا بسيطًا لمدة سبعة أيام: اختر موقفًا واحدًا يتكرر معك، وطبّق عليه خطوة واحدة من الخطوات السابقة. لا تحاول تغيير حياتك كلها دفعة واحدة. راقب النتيجة بهدوء. في نهاية الأسبوع اسأل: ماذا تغير قليلًا؟ ماذا كان صعبًا؟ وما التعديل الصغير الذي أستطيع فعله الأسبوع القادم؟",
+      s8c: "هذه الطريقة تبدو بطيئة، لكنها واقعية. التغييرات الصغيرة التي تعيش معك أطول من القرارات الكبيرة التي تنهار بعد يومين. ومع الوقت ستلاحظ أن فهمك لنفسك صار أعمق، وأن ردودك أصبحت أكثر هدوءًا ووضوحًا.",
+      concl: "خلاصة",
+      concb: `"${title}" ليس مجرد عنوان جذاب، بل سؤال يمس حياتك اليومية. عندما تنظر إليه بصدق وهدوء، ستكتشف أن التغيير لا يبدأ من جلد الذات، بل من فهم صغير يتبعه فعل صغير.`,
+      concc: "اختر فكرة واحدة فقط من هذا المقال وطبقها هذا الأسبوع. خطوة واحدة صادقة أفضل من عشر نوايا جميلة لا تُنفذ."
+    },
+    fr: {
+      s1: "Pourquoi ce sujet nous touche vraiment",
+      s1b: `Quand on parle de « ${title} », il ne s'agit pas d'une belle phrase. Il s'agit de quelque chose qui apparaît dans nos choix quotidiens : nos retards, nos relations, nos silences, nos fuites. Beaucoup de gens lisent des conseils, mais restent au même point parce que l'idée ne touche pas les détails réels de leur vie.`,
+      s1c: `Un exemple simple : ${scene} Ce genre de situation montre que le problème n'est pas seulement un manque d'information. C'est souvent un manque de clarté au bon moment.`,
+      s1d: `Ajoutez à cela la pression du quotidien et la comparaison permanente. On voit la vie des autres de l'extérieur et on croit qu'ils ont trouvé la formule. En réalité, chacun porte ses propres batailles. C'est pour cela qu'il faut aborder « ${title} » avec réalisme : ni dureté envers soi, ni excuses infinies, mais de la lucidité et de la pratique. L'idée n'est pas de devenir une autre personne du jour au lendemain, mais de faire des choix plus clairs et plus calmes. Ce changement est discret, mais profond. Il se voit dans votre sommeil, vos décisions et votre relation avec vous-même.`,
+      s2: "Que se passe-t-il à l'intérieur ?",
+      s2b: `${truth} Le cerveau essaie de vous protéger à sa manière. Parfois il vous pousse à remettre au lendemain, parfois à trop analyser, parfois à croire que tout est normal. Le souci, c'est que ces protections anciennes ne vous aident plus toujours aujourd'hui.`,
+      s2c: `Dire « je dois changer » ne suffit pas. La vraie question est : qu'est-ce que j'essaie d'éviter ? De quoi ai-je peur ? Et quel prix je paie en restant ainsi ? Ces réponses ouvrent la porte au changement.`,
+      s2d: `Rappelez-vous aussi qu'un comportement qui vous gêne aujourd'hui avait peut-être une utilité avant. Il vous protégeait, réduisait l'anxiété, ou vous aidait à vous adapter. Mais ce qui aidait hier peut devenir lourd aujourd'hui. Ce regard plus doux permet de changer sans se détester.`,
+      s3: "Un exemple concret",
+      s3b: `Imaginez une personne coincée dans ce schéma pendant des mois. Elle promet de faire mieux, puis revient au même point. Ce n'est pas de la faiblesse. Le déclencheur est le même : pression, peur, fatigue ou comparaison.`,
+      s3c: `Le changement commence juste avant la réaction automatique. Que vous êtes-vous dit ? Qu'avez-vous senti dans le corps ? Était-ce la peur du rejet, le besoin de contrôle, ou la honte ? Ces petits détails donnent des options.`,
+      s3d: `Essayez aussi d'écrire la scène comme si vous la racontiez à un ami neutre. L'écriture enlève le brouillard et sépare les faits de vos interprétations. Cet exercice simple crée un espace entre l'émotion et la réaction. Avec le temps, cet espace devient votre point d'appui pour choisir une réponse plus juste.`,
+      s4: "Des étapes pratiques",
+      s4b: "Pas besoin d'un grand plan. Essayez ceci :",
+      stepsTitle: "Étapes simples",
+      s5: "Les erreurs fréquentes",
+      s5b: `${mistake} Une autre erreur est d'attendre une transformation rapide. Le vrai changement est souvent lent. Vous avancez, puis vous reculez un peu. Ce n'est pas un échec.`,
+      s5c: "Évitez aussi la comparaison. Vous ne voyez pas toute la vie des autres. Comparez-vous à vous-même, un mois plus tôt. Et ne cherchez pas une solution magique unique : prenez ce qui convient à votre réalité.",
+      s6: "Comment tenir dans la durée",
+      s6b: "La motivation ne suffit pas. Elle va et vient. Ce qui aide, c'est un petit système : une habitude claire, un environnement plus simple, et un rappel bienveillant quand ça dérape.",
+      s6c: "Il y aura des mauvais jours. Un mauvais jour ne veut pas dire que tout est perdu. L'important, c'est d'avoir un chemin de retour. Revenir compte plus que viser la perfection.",
+      s7: "Et si vous retombez dans l'ancien schéma ?",
+      s7b: "Retomber arrive, surtout en période de stress. Ce n'est pas la preuve que rien n'a changé. C'est un signal : quelque chose vous fatigue ou vous touche en ce moment. Au lieu de vous juger, demandez-vous ce qui était différent ce jour-là. Étiez-vous épuisé, seul, sous pression ?",
+      s7c: "Quand vous comprenez le contexte, la rechute devient moins mystérieuse. Préparez un plan simple pour ces moments : une phrase à vous répéter, une personne à contacter, ou une petite action pour revenir au cap. L'objectif n'est pas d'éviter toute chute, mais de réduire la durée de la chute.",
+      s8: "Un plan sur 7 jours",
+      s8b: "Essayez pendant une semaine : choisissez une seule situation qui se répète et appliquez une seule étape de cet article. N'essayez pas de tout changer d'un coup. Observez calmement. À la fin de la semaine, demandez-vous : qu'est-ce qui a un peu changé ? Qu'est-ce qui était difficile ? Quel petit ajustement puis-je faire la semaine prochaine ?",
+      s8c: "Cette approche paraît lente, mais elle est réaliste. Les petits changements durables valent mieux que les grandes décisions abandonnées en deux jours. Avec le temps, vous comprendrez mieux vos réactions et vous gagnerez en clarté.",
+      concl: "Conclusion",
+      concb: `« ${title} » n'est pas seulement un titre. C'est un miroir de la vie quotidienne. Le changement commence rarement par une grande décision. Il commence par une petite lucidité, puis un petit geste.`,
+      concc: "Choisissez une seule idée de cet article et appliquez-la cette semaine. Un pas honnête vaut mieux que dix belles intentions."
+    },
+    en: {
+      s1: "Why this topic actually matters",
+      s1b: `When we talk about "${title}", we're not talking about a nice quote. We're talking about something that shows up in daily choices: how we delay, how we relate to people, and how we react under pressure. Many people read advice but stay stuck because the idea never touches the real details of their life.`,
+      s1c: `Here's a simple example: ${scene} Moments like this show the problem is not just a lack of information. It's often a lack of clarity in the moment that matters.`,
+      s1d: `On top of that, modern life is full of pressure and comparison. You see people from the outside and assume they have it figured out, while everyone is carrying something. That's why "${title}" needs a realistic approach: no self-blame, no endless excuses, just understanding and practice. The goal is not to become a different person overnight. The goal is to make clearer, calmer choices. That kind of change is quiet but deep. You feel it in your sleep, your decisions, and the way you treat yourself.`,
+      s2: "What's happening inside",
+      s2b: `${truth} Your mind is trying to protect you in its own way. Sometimes it protects you by delaying, overthinking, or convincing you everything is normal. The issue is that old protection strategies don't always fit your current life.`,
+      s2c: `Saying "I need to change" is not enough. A better question is: what am I trying to avoid? What am I afraid of? And what is it costing me to stay the same? Honest answers create real movement.`,
+      s2d: `It also helps to remember that a behavior you dislike today may have once served a purpose. Maybe it protected you, reduced anxiety, or helped you cope. But what helped in an old chapter can become a burden in a new one. This softer view makes change possible without self-hate.`,
+      s3: "A real-life picture",
+      s3b: `Imagine someone living this pattern for months. They promise to do better, then end up in the same place. It's not weakness. The trigger is usually the same: pressure, fear, comparison, or exhaustion.`,
+      s3c: `Change starts right before the automatic reaction. What did you tell yourself? What did you feel in your body? Was it fear of rejection, need for control, or guilt? These small details matter because details give you options.`,
+      s3d: `Try writing the situation as if you were explaining it to a neutral friend. Writing removes the fog and separates facts from interpretation. This simple exercise creates space between emotion and reaction. Over time, that space becomes your place of choice, and choice is where real change begins.`,
+      s4: "Practical steps you can try",
+      s4b: "You don't need a harsh plan or a huge leap. Try this:",
+      stepsTitle: "Simple steps",
+      s5: "Common mistakes",
+      s5b: `${mistake} Another mistake is expecting a full transformation fast. Real change is often slow and quiet. You may move forward, then slip a little. That's normal.`,
+      s5c: "Also avoid comparison. You don't see other people's full story. Compare yourself to who you were a month ago. And don't look for one magic fix; take what fits your real life.",
+      s6: "How to keep going",
+      s6b: "Progress doesn't depend on motivation alone. Motivation comes and goes. What stays is a small system: a clear habit, a supportive environment, and a kind reminder when you slip.",
+      s6c: "There will be bad days. A bad day doesn't mean failure. It means you're human. What matters is having a way back. Returning matters more than perfection.",
+      s7: "What if you fall back into the old pattern?",
+      s7b: "Falling back happens, especially under stress. It doesn't mean nothing changed. It's a signal: something is draining you or triggering you right now. Instead of blaming yourself, ask what was different that day. Were you tired, lonely, rushed, or under pressure?",
+      s7c: "When you understand the context, the slip becomes less mysterious. Prepare a simple plan for those moments: a sentence to tell yourself, someone to message, or one small action that brings you back. The goal isn't to never fall. It's to shorten the fall.",
+      s8: "A one-week plan",
+      s8b: "Try this for seven days: pick one situation that keeps repeating and apply just one step from this article. Don't try to change your whole life at once. Watch the result calmly. At the end of the week ask: what changed a little? What was hard? What small adjustment can I make next week?",
+      s8c: "This approach may look slow, but it's realistic. Small changes that last beat big decisions that collapse after two days. Over time, you'll understand yourself better and respond with more clarity and calm.",
+      concl: "Conclusion",
+      concb: `"${title}" is not just a catchy title. It's a mirror for everyday life. Change rarely starts with a dramatic decision. It starts with a small moment of clarity, then a small action.`,
+      concc: "Pick one idea from this article and practice it this week. One honest step is better than ten nice intentions you never use."
+    }
+  };
+
+  const t = L[lang];
+  const stepsList = (steps.length ? steps : ["Start with one small action.", "Notice your trigger.", "Review gently."]).map(s=>`- ${s}`).join("\n");
+  return `${hook}
+
+${t.s1b}
+
+${t.s1c}
+
+${t.s1d}
+
+## ${t.s1}
+
+${t.s2b}
+
+${t.s2c}
+
+${t.s2d}
+
+## ${t.s2}
+
+${t.s3b}
+
+${t.s3c}
+
+${t.s3d}
+
+## ${t.s3}
+
+${t.s4b}
+
+### ${t.stepsTitle}
+${stepsList}
+
+## ${t.s5}
+
+${t.s5b}
+
+${t.s5c}
+
+## ${t.s6}
+
+${t.s6b}
+
+${t.s6c}
+
+## ${t.s7}
+
+${t.s7b}
+
+${t.s7c}
+
+## ${t.s8}
+
+${t.s8b}
+
+${t.s8c}
+
+## ${t.concl}
+
+${t.concb}
+
+${t.concc}
+`;
+}
+
+async function generateWithPollinations(prompt) {
+  const url = "https://text.pollinations.ai/";
+  const body = { messages: [ { role: "system", content: "You write high-quality, long-form human articles. Reply with Markdown only." }, { role: "user", content: prompt } ], model: "openai" };
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) {
+    // fallback to GET
+    const getUrl = "https://text.pollinations.ai/" + encodeURIComponent(prompt) + "?model=openai";
+    const r2 = await fetch(getUrl);
+    if (!r2.ok) throw new Error(`Pollinations error: ${res.status} / ${r2.status}`);
+    const text2 = await r2.text();
+    if (!text2 || text2.trim().length < 400) throw new Error("Empty/short response");
+    return text2.trim();
+  }
+  const text = await res.text();
+  if (!text || text.trim().length < 400) throw new Error("Empty/short response");
+  return text.trim();
+}
+
+function uniqueSlug(base, existing) {
+  let slug = base; let n = 2;
+  while (existing.has(slug)) { slug = `${base}-${n++}`; }
+  existing.add(slug); return slug;
+}
+
+async function main() {
+  ensureDir(CONTENT_DIR);
+  for (const lang of LANGS) ensureDir(path.join(CONTENT_DIR, lang));
+
+  const existingByLang = Object.fromEntries(LANGS.map((l) => [l, getExistingSlugs(l)]));
+  const existingUnion = new Set(LANGS.flatMap((l) => [...existingByLang[l]]));
+  const minExisting = Math.min(...LANGS.map((l) => existingByLang[l].size));
+  const needed = Math.max(0, TARGET_TOTAL - minExisting);
+  const toGenerate = Math.min(ARTICLES_PER_RUN, Math.max(needed, ARTICLES_PER_RUN));
+  const topics = pickTopics(Math.max(toGenerate, needed), existingUnion);
+
+  console.log(`Generating ${topics.length} topic(s) across ${LANGS.length} languages...`);
+
+  let created = 0;
+  for (let i = 0; i < topics.length; i++) {
+    const topic = topics[i];
+    for (const lang of LANGS) {
+      const outDir = path.join(CONTENT_DIR, lang);
+      const filePath = path.join(outDir, `${topic.id}.json`);
+      if (fs.existsSync(filePath)) { console.log(`  - ${lang}: skip (exists) ${topic.id}`); continue; }
+      console.log(`  - ${lang}: generating ${topic.id}...`);
+      let content;
+      if (process.env.SKIP_AI === '1') {
+        content = fallbackArticle(topic, lang);
+      } else {
+        try {
+          content = await generateWithPollinations(buildPrompt(topic, lang));
+        } catch (err) {
+          console.warn(`  [warn] AI generation failed for ${lang}/${topic.id}: ${err.message}. Using fallback.`);
+          content = fallbackArticle(topic, lang);
+        }
+      }
+      const article = {
+        slug: topic.id,
+        title: topic[lang],
+        excerpt: makeExcerpt(content, lang),
+        content,
+        date: new Date().toISOString().slice(0, 10),
+        author: { ar: "فريق ارتقاء", fr: "L'équipe Irtiqaa", en: "Irtiqaa Team" }[lang],
+        cover: coverForTopic(topic.id),
+        tags: topic.tags[lang],
+        category: topic.category || "self-awareness",
+        readingTime: readingTime(content, lang),
+      };
+      fs.writeFileSync(filePath, JSON.stringify(article, null, 2), "utf8");
+      created++;
+      console.log(`  - ${lang}: saved (${article.readingTime} min)`);
+    }
+  }
+  console.log(`\nDone. Created ${created} article file(s).`);
+}
+
+main().catch((err) => { console.error(err); process.exit(1); });
+```
+
+---
+
+## FILE: README.md
+
+```md
+# Irtiqaa / ارتقاء
+
+Multilingual self-development platform built with **Next.js 14 App Router**, TypeScript, Tailwind CSS, and JSON-based content. Ships with **22 topics × 3 languages = 66 articles**, RTL/LTR support, a language switcher, audio narration, SEO metadata, and an automated publishing workflow.
+
+## What is included
+
+- **Languages:** Arabic (`/ar`), French (`/fr`), English (`/en`) with RTL/LTR handling.
+- **Sections:** curiosity, relationships, discipline, self-awareness — linked from the navbar, home page, and footer.
+- **Article UX:** reading progress, browser-based text-to-speech with voice/rate controls, native share sheet, copy link, X/Facebook/LinkedIn sharing, related articles.
+- **Accessibility:** skip link, visible focus states, ARIA labels/menus, keyboard-friendly controls, `prefers-reduced-motion` support.
+- **Security:** security headers (CSP, HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, frame/form restrictions), `poweredByHeader: false`, and HTML sanitization with `sanitize-html` before rendering article Markdown as HTML.
+- **Performance:** static generation for all locale, section, and article routes; self-hosted fonts via `next/font`; AVIF/WebP image optimization with `sharp`; image preconnect; long-lived image cache.
+- **SEO / AdSense readiness:** sitemap, robots, canonical + `hreflang` + OpenGraph/Twitter metadata, `ads.txt`, About/Privacy/Terms pages, cookie notice.
+- **Automation:** GitHub Actions workflow to generate and commit new articles daily.
+
+## Project structure
+
+```text
+irtiqaa-platform/
+├── .env.example
+├── .github/workflows/auto-publish.yml
+├── content/articles/{ar,fr,en}/*.json     # 66 published articles
+├── public/ads.txt
+├── scripts/generate-articles.js           # 22-topic bank + generator
+├── src/
+│   ├── app/
+│   │   ├── [lang]/                       # ar | fr | en
+│   │   │   ├── article/[slug]/page.tsx
+│   │   │   ├── section/[id]/page.tsx
+│   │   │   ├── about/privacy/terms
+│   │   │   ├── not-found.tsx
+│   │   │   ├── layout.tsx
+│   │   │   └── page.tsx
+│   │   ├── globals.css
+│   │   ├── icon.svg
+│   │   ├── layout.tsx
+│   │   ├── page.tsx                      # redirect to /ar
+│   │   ├── robots.ts
+│   │   └── sitemap.ts
+│   ├── components/                       # Navbar, Footer, ReadingTools, ShareTools, BackToTop, ...
+│   └── lib/                              # i18n, articles, sanitize, site
+├── next.config.mjs
+└── package.json
+```
+
+## Run locally
+
+Node.js 20+ is recommended.
+
+```bash
+npm install
+cp .env.example .env.local   # Windows: Copy-Item .env.example .env.local
+npm run dev
+```
+
+Open `http://localhost:3000` (redirects to `/ar`).
+
+Useful checks:
+
+```bash
+npm run typecheck
+npm run build
+npm start
+```
+
+## Environment variables
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | Recommended | Canonical origin used in sitemap, robots, canonical/OG URLs. Falls back to `VERCEL_URL`, then `https://irtiqaa.com`. |
+| `NEXT_PUBLIC_ADSENSE_CLIENT` | Optional | `ca-pub-...` ID. When empty, the AdSense script is not loaded. |
+
+For local development, copy `.env.example` to `.env.local`.  
+On Vercel, add the same keys under **Project → Settings → Environment Variables**, then redeploy.
+
+Before AdSense review, replace the placeholder in `public/ads.txt`:
+
+```txt
+google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0
+```
+
+with your real publisher ID.
+
+## Generate articles
+
+```bash
+npm run generate:articles
+```
+
+Optional variables:
+
+- `ARTICLES_PER_RUN` — number of new topics per run (default `3`)
+- `TARGET_TOTAL` — minimum articles per language (default `22`)
+- `SKIP_AI=1` — use the reliable built-in generator instead of the free Pollinations API
+
+Example (PowerShell):
+
+```powershell
+$env:SKIP_AI="1"; $env:TARGET_TOTAL="22"; npm run generate:articles
+```
+
+## GitHub upload
+
+1. Create a new **empty** repository on GitHub (do not add a README/license during creation).
+2. Run these commands from the project folder:
+
+```powershell
+cd "C:\Users\hp\OneDrive\Documents\Default Project\irtiqaa-platform"
+git init
+git add .
+git commit -m "Initial release: secure, fast multilingual Irtiqaa platform"
+git branch -M main
+git remote add origin https://github.com/<YOUR_USERNAME>/<YOUR_REPO>.git
+git push -u origin main
+```
+
+If the folder is already a git repository, skip `git init` and `git remote add`.
+
+## Vercel deployment (recommended)
+
+1. In Vercel, choose **Add New → Project** and import the GitHub repository.
+2. Framework preset: **Next.js** (auto-detected). Build command: `npm run build`.
+3. Add the environment variables listed above.
+4. Deploy. Subsequent pushes to `main` deploy automatically.
+
+Vercel is the recommended target because it keeps the full security headers and Next.js image optimization.
+
+## GitHub Pages deployment (supported)
+
+This repo includes `.github/workflows/deploy-pages.yml` for static export.
+
+1. Push the project to GitHub.
+2. In GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. Run the **Deploy to GitHub Pages** workflow (or push to `main`).
+4. The site will be published at `https://<username>.github.io/<repo-name>/`.
+
+Notes for GitHub Pages mode:
+- The build uses `GITHUB_PAGES=true` (static export + `basePath`).
+- `next/image` optimization and custom HTTP security headers are not available on GitHub Pages static hosting. For maximum security/speed features, use Vercel.
+
+## Notes
+
+- Text-to-speech uses the browser Speech Synthesis API. Voice quality and Arabic pronunciation depend on the voices installed on the visitor's device. The reader includes a voice picker, speed control, sentence chunking, and a tip for installing Arabic voices.
+- Article HTML is sanitized on the server; only a small semantic whitelist is rendered.
+- Remote article covers come from Unsplash/Picsum and are allow-listed in `next.config.mjs`.
+```
+
