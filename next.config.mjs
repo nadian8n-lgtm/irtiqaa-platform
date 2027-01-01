@@ -1,7 +1,4 @@
 const isProd = process.env.NODE_ENV === "production";
-const isGitHubPages = process.env.GITHUB_PAGES === "true";
-// GitHub project pages are served from /<repo-name>
-const repoBasePath = process.env.NEXT_PUBLIC_BASE_PATH || "/irtiqaa-platform";
 
 // Strict baseline. Inline styles/scripts are allowed because Next.js App Router
 // uses them for hydration and CSS-in-JS; everything else is locked down.
@@ -42,18 +39,7 @@ const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   compress: true,
-  // Static export is required for GitHub Pages. Vercel keeps the full Next.js server features.
-  ...(isGitHubPages
-    ? {
-        output: "export",
-        trailingSlash: true,
-        basePath: repoBasePath,
-        assetPrefix: repoBasePath,
-      }
-    : {}),
   images: {
-    // next/image optimization requires a server; disable it only for static export (GitHub Pages).
-    unoptimized: isGitHubPages,
     formats: ["image/avif", "image/webp"],
     minimumCacheTTL: 60 * 60 * 24 * 30,
     remotePatterns: [
@@ -61,14 +47,9 @@ const nextConfig = {
       { protocol: "https", hostname: "picsum.photos" },
     ],
   },
-  // Custom headers are not supported by `next export` / GitHub Pages.
-  ...(isGitHubPages
-    ? {}
-    : {
-        async headers() {
-          return [{ source: "/:path*", headers: securityHeaders }];
-        },
-      }),
+  async headers() {
+    return [{ source: "/:path*", headers: securityHeaders }];
+  },
 };
 
 export default nextConfig;
